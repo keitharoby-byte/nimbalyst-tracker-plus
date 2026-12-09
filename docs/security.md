@@ -21,8 +21,11 @@ backends disabled until the user approves their first-use native-code prompts.
 - The database path comes from Nimbalyst's local configuration. The
   `NIMBALYST_SQLITE_PATH` environment variable is only a process-start
   development/test override and is never an MCP argument.
-- The workspace path comes from the backend host context. Every tracker lookup
-  includes `workspace = ?` and `deleted_at IS NULL`.
+- The host supplies the calling workspace. Linked lookups bind only direct
+  workspace paths configured in the desktop user's home profile. Traversal
+  includes direct incoming links for backlinks. Repository files and MCP
+  arguments cannot grant access to another workspace. Every lookup filters
+  deleted rows. Source labels omit absolute paths.
 - Raw `authorIdentity` data is never returned. Only `displayName`, `gitName`,
   `name`, or `username` may become the display-only author label.
 - Deleted comments are filtered before sorting and pagination.

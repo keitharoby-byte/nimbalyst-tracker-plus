@@ -36,7 +36,7 @@
         "enablement": {
           "default": "disabled",
           "promptOn": "firstUse",
-          "purpose": "Read current-workspace tracker comments and items, run bounded saved or predicate queries, and traverse normalized relationships. It never writes tracker records or workspace files."
+          "purpose": "Read tracker comments and items in this workspace and workspaces linked by the desktop user. Run bounded queries and traverse relationships across those workspaces. It never writes tracker records or workspace files."
         }
       },
       {

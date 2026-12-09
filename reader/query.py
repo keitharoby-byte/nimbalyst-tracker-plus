@@ -466,12 +466,14 @@ def sort_sql(sort: list[dict[str, str]]) -> str:
     return ", ".join(f"{expressions[entry['field']]} {entry['direction'].upper()}" for entry in sort)
 
 
-def encode_cursor(sort: list[dict[str, str]], row_id: str) -> str:
+def encode_cursor(sort: list[dict[str, str]], row_id: str, scope: str | None = None) -> str:
     payload = {"v": 1, "k": "q1", "s": sort, "id": row_id}
+    if scope:
+        payload["scope"] = scope
     return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
-def decode_cursor(raw: Any, sort: list[dict[str, str]]) -> str | None:
+def decode_cursor(raw: Any, sort: list[dict[str, str]], scope: str | None = None) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
@@ -482,6 +484,8 @@ def decode_cursor(raw: Any, sort: list[dict[str, str]]) -> str | None:
         raise ReaderError("CURSOR_INVALID", "The query cursor is invalid.") from None
     if not isinstance(payload, dict) or payload.get("v") != 1 or payload.get("k") != "q1" or payload.get("s") != sort or not isinstance(payload.get("id"), str):
         raise ReaderError("CURSOR_INVALID", "The query cursor does not match this query sort.")
+    if payload.get("scope") != scope:
+        raise ReaderError("CURSOR_INVALID", "The cursor belongs to a different query or linked workspace set.")
     return payload["id"]
 
 

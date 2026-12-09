@@ -12,6 +12,7 @@ const required = [
   ...backendModules.map((module) => module.entry),
   'dist/reader/server.py',
   'dist/reader/database.py',
+  'dist/reader/workspaces.py',
   'dist/reader/contracts.py',
   'dist/reader/registry.py',
   'dist/reader/registry.json',
