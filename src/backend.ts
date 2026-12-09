@@ -116,7 +116,7 @@ const TIMELINE_PROPERTIES = {
 const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: TOOL_LIST_COMMENTS,
-    description: 'Read one bounded page of non-deleted comments from a native Nimbalyst tracker item in the current workspace. Use before tracker_update or tracker_add_comment when existing discussion may affect the durable update. This tool never writes tracker data.',
+    description: 'Read one bounded page of non-deleted comments from a native tracker item in the current or a directly linked workspace. Linked rows are read-only. Ask Tracker Scribe to add comments or make changes in the owning workspace.',
     scope: 'global',
     inputSchema: {
       type: 'object',
@@ -127,7 +127,7 @@ const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   },
   {
     name: TOOL_GET_WITH_COMMENTS,
-    description: 'Read a native Nimbalyst tracker item together with one bounded page of its non-deleted comments in the current workspace. Use it to orient before making a durable update with Nimbalyst tracker_update or tracker_add_comment. This tool never writes tracker data.',
+    description: 'Read a native Nimbalyst tracker item and one bounded page of comments. Linked rows identify their owning workspace and are read-only. Ask Tracker Scribe to add comments, create rows, or make updates in a linked workspace.',
     scope: 'global',
     inputSchema: {
       type: 'object',
@@ -183,7 +183,7 @@ const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   },
   {
     name: TOOL_QUERY,
-    description: 'Run a bounded, cursor-paged predicate or saved query over current-workspace native tracker items. Completeness contract: page.hasMore and page.continuationRequired are identical booleans derived from page.nextCursor. When true, automatically repeat the identical query with cursor=page.nextCursor and aggregate every page until both are false, unless the user explicitly requested only one page. A truncated page is not a complete result. Relationship records are excluded unless explicitly requested. This tool never writes tracker data.',
+    description: 'Run a bounded, cursor-paged predicate or saved query over current and directly linked native tracker items in one sort and cursor stream. Completeness contract: page.hasMore and page.continuationRequired are identical booleans derived from page.nextCursor. When true, automatically repeat the identical query with cursor=page.nextCursor and aggregate every page until both are false, unless the user explicitly requested only one page. A truncated page is not a complete result. Relationship records are excluded unless explicitly requested. Linked rows are read-only. Ask Tracker Scribe to make changes in the owning workspace.',
     scope: 'global',
     inputSchema: {
       type: 'object',
@@ -203,7 +203,7 @@ const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   },
   {
     name: TOOL_TRAVERSE,
-    description: 'Traverse the normalized current-workspace tracker graph from bounded roots or a saved query. For standard or dispatch traversal, set paginate=true, then automatically repeat the identical request with cursor=page.nextCursor and aggregate nodes, receipts, excluded rows, boundaryNodes, and edges until page.hasMore and page.continuationRequired are both false. Both booleans are derived from page.nextCursor. Validation and dispatch admission are computed against the complete result before any page is returned. Never interpret one paged fragment as the complete graph. Composed mode remains fail closed and does not support pagination. This tool never writes tracker data.',
+    description: 'Traverse the normalized tracker graph across the current workspace and its configured links from bounded roots or a saved query. For standard or dispatch traversal, set paginate=true, then automatically repeat the identical request with cursor=page.nextCursor and aggregate nodes, receipts, excluded rows, boundaryNodes, and edges until page.hasMore and page.continuationRequired are both false. Both booleans are derived from page.nextCursor. Validation and dispatch admission are computed against the complete result before any page is returned. Never interpret one paged fragment as the complete graph. Composed mode remains fail closed and does not support pagination. This tool never writes tracker data.',
     scope: 'global',
     inputSchema: {
       type: 'object',

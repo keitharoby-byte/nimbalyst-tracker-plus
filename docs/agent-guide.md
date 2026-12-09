@@ -30,8 +30,55 @@ with a built-in tracker tool, then run `native_tracker_sync_timeline` again.
   require workspace-file approval.
 - MCP clients may add a server prefix to tool names. Select the tool whose name
   ends with the documented `native_tracker_*` suffix.
-- Every call is automatically scoped to the workspace associated with the
-  current AI session. Do not send a workspace path or database path.
+- The host supplies the session workspace. Linked reads use the desktop user's
+  workspace settings. Tool arguments never need a workspace or database path.
+
+### Linked planning workspaces
+
+To let Companion read Factory-Common, create `.nimbalyst/tracker-workspaces.json`
+under your **user home directory** with this content. Use the workspace paths
+registered in Nimbalyst.
+
+```json
+{
+  "workspaces": {
+    "C:\\Development\\Companion": {
+      "linkedTrackerWorkspaces": [
+        "C:\\Development\\Factory-Common"
+      ]
+    }
+  }
+}
+```
+
+The setting takes effect on the next call. Every linked workspace is read-only.
+Get, comment history, and predicate queries search the calling
+workspace and its direct links. Traversal also includes workspaces that link
+directly to the current one, so a release can find incoming tasks. Links are
+one hop. Timeline and report generation stay scoped to their own workspace.
+
+For example, run `native_tracker_get_with_comments` with
+`{"trackerId":"FAC-1033"}` from Companion. In linked results,
+`sourceWorkspace` names the owner, `linkReadOnly` and `writeGuidance` identify the
+Tracker Scribe handoff, and `keyScope` distinguishes organization keys from local references. Query
+sorting and pagination span the selected workspaces. Restart the query if the
+link configuration changes between pages.
+
+A local key such as `DEI.18` resolves in its owning workspace.
+`TRACKER_OTHER_WORKSPACE` identifies that workspace when a linked lookup
+finds the key there. A shared key with multiple matching rows produces
+`TRACKER_AMBIGUOUS`. An unrelated workspace stays outside the search.
+
+### Hand off linked changes to Tracker Scribe
+
+When a request targets a linked workspace or another session's planning work,
+reply with “This row lives in another workspace. Please ask Tracker Scribe to
+make the change there.” Include the owning workspace, the issue key, and what
+the user wants changed. This applies to comments, new rows, status and body
+updates, and feature links. Use Tracker+ to look up the row or its history.
+The built-in tracker tools can return their standard lookup error if called
+directly. If that happens, use `native_tracker_get_with_comments` to identify
+the owner and give the Tracker Scribe handoff.
 
 If tools are absent, confirm that Tracker+ is enabled and consent has been
 granted for the relevant backend family. Main-process logs should show a
@@ -44,7 +91,8 @@ part of normal recovery.
 1. Orient with `native_tracker_get_with_comments` for the item being changed.
 2. Follow `page.nextCursor` with `native_tracker_list_comments` only when more
    discussion is needed.
-3. Make the durable change with Nimbalyst's built-in tracker tools.
+3. For a linked row, give the Tracker Scribe handoff and stop before mutation.
+   For an authorized change in your own workspace, use the built-in tracker tools.
 4. Create or update one normalized `timeline-link` record when topology or
    evidence changes. Never create a second record merely to store a backlink.
 5. Run `native_tracker_sync_timeline` to refresh the projection.
@@ -1052,7 +1100,9 @@ Do not:
 
 Common recoveries:
 
-- `TRACKER_NOT_FOUND`: confirm the issue key belongs to the current workspace.
+- `TRACKER_NOT_FOUND`: confirm the issue key belongs to the current or a directly linked workspace.
+- `TRACKER_OTHER_WORKSPACE` means the key works in the named workspace. Ask
+  Tracker Scribe for any changes.
 - `DATABASE_BUSY`: retry after a short delay.
 - `SCHEMA_INCOMPATIBLE`: stop and update the adapter/tests for the new schema.
 - `OUTPUT_DIRECTORY_NOT_FOUND`: create the intended workspace directory, then

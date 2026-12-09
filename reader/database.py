@@ -40,6 +40,7 @@ try:
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
+    from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
     from contracts import (  # type: ignore[no-redef]
         DEFAULT_LIMIT,
@@ -64,6 +65,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
+    from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
 
 class NativeTrackerReader:
@@ -86,13 +88,12 @@ class NativeTrackerReader:
     def list_comments(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_params(params)
         self._load_registry(parsed["workspacePath"])
-        row, schema_fingerprint = self._find_tracker(
-            parsed["workspacePath"], parsed["trackerId"]
-        )
+        scope = tracker_scope(parsed["workspacePath"], incoming=local_issue_key(parsed["trackerId"]))
+        row, schema_fingerprint = self._find_tracker(scope, parsed["trackerId"])
         data = self._parse_data(row)
         result = {
-            "tracker": self._tracker_summary(row, data),
-            **self._comment_page(row["id"], data.get("comments"), parsed),
+            "tracker": {**self._tracker_summary(row, data), **scope.describe(row)},
+            **self._comment_page(row["id"], data.get("comments"), parsed, scope),
             "source": self._source(schema_fingerprint),
         }
         return self._fit_result(result)
@@ -100,15 +101,15 @@ class NativeTrackerReader:
     def get_with_comments(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_params(params)
         self._load_registry(parsed["workspacePath"])
-        row, schema_fingerprint = self._find_tracker(
-            parsed["workspacePath"], parsed["trackerId"]
-        )
+        scope = tracker_scope(parsed["workspacePath"], incoming=local_issue_key(parsed["trackerId"]))
+        row, schema_fingerprint = self._find_tracker(scope, parsed["trackerId"])
         data = self._parse_data(row)
         body, body_source = self._resolved_body(row, data)
         bounded_body, body_truncated = self._truncate(body, MAX_TRACKER_BODY_CHARS)
 
         tracker = {
             **self._tracker_summary(row, data),
+            **scope.describe(row),
             "primaryType": row["type"],
             "typeTags": self._parse_type_tags(row["type_tags"]),
             "status": self._optional_string(data.get("status")),
@@ -122,7 +123,7 @@ class NativeTrackerReader:
         }
         result = {
             "tracker": tracker,
-            **self._comment_page(row["id"], data.get("comments"), parsed),
+            **self._comment_page(row["id"], data.get("comments"), parsed, scope),
             "source": self._source(schema_fingerprint),
         }
         return self._fit_result(result)
@@ -618,7 +619,7 @@ class NativeTrackerReader:
             "expand": {"relationshipTypes": relationship_types, "direction": "both", "maxDepth": 1, "edgeWhere": {"status": ["active"]}, "externalEndpointBehavior": "boundary"},
             "limits": {"maxNodes": parsed["maxItems"], "maxEdges": min(self._registry["caps"]["traverseEdgesMax"], parsed["maxItems"] * 2)},
             "failOn": {"truncation": False, "validation": False},
-        })
+        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)))
         nodes = list(graph["nodes"])
         boundary_nodes = list(graph["boundaryNodes"])
         root_ids = set(graph["query"].get("resolvedRoots", []))
@@ -664,7 +665,7 @@ class NativeTrackerReader:
         }
         return self._fit_timeline_result(result)
 
-    def query_items(self, params: Mapping[str, Any]) -> dict[str, Any]:
+    def query_items(self, params: Mapping[str, Any], *, page_bound: int | None = None) -> dict[str, Any]:
         """Run one bounded, cursor-paged predicate query over tracker items."""
         started = time.perf_counter()
         allowed = {
@@ -694,7 +695,11 @@ class NativeTrackerReader:
         compiler.validate(where)
         where_sql, values = compiler.compile(where)
         sort = validate_sort(expanded.get("sort"))
-        cursor_id = decode_cursor(expanded.get("cursor"), sort)
+        scope = tracker_scope(workspace_path)
+        cursor_scope = self._stable_fingerprint({
+            "workspaces": scope.paths, "request": {k: v for k, v in params.items() if k != "cursor"},
+        }) if scope.linked else None
+        cursor_id = decode_cursor(expanded.get("cursor"), sort, cursor_scope)
         caps = self._registry["caps"]
         limit = expanded.get("limit", caps["queryLimitDefault"])
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= caps["queryLimitMax"]:
@@ -704,9 +709,9 @@ class NativeTrackerReader:
         include_total = expanded.get("includeTotalCount", True)
         if not all(isinstance(value, bool) for value in (include_archived, include_links, include_total)):
             raise ReaderError("QUERY_INVALID", "Query include flags must be booleans.")
-        implicit = ["workspace=current", "deleted_at IS NULL"]
-        sql_parts = ["workspace = ?", "deleted_at IS NULL", where_sql]
-        bindings: list[Any] = [workspace_path, *values]
+        implicit = ["workspace=current+linked" if scope.linked else "workspace=current", "deleted_at IS NULL"]
+        sql_parts = [scope.predicate, "deleted_at IS NULL", where_sql]
+        bindings: list[Any] = [*scope.paths, *values]
         if not include_archived:
             sql_parts.append("archived = 0")
             implicit.append("archived = false")
@@ -721,22 +726,24 @@ class NativeTrackerReader:
                     workspace_path, connection
                 )
                 source_counts = connection.execute(
-                    "SELECT COUNT(*), SUM(CASE WHEN type='timeline-link' THEN 1 ELSE 0 END) FROM tracker_items WHERE workspace=? AND deleted_at IS NULL",
-                    (workspace_path,),
+                    f"SELECT COUNT(*), SUM(CASE WHEN type='timeline-link' THEN 1 ELSE 0 END) FROM tracker_items WHERE {scope.predicate} AND deleted_at IS NULL",
+                    scope.paths,
                 ).fetchone()
+                local_key = self._local_key_column(connection) if scope.linked else "NULL"
                 rows = connection.execute(
-                    f"SELECT id, issue_key, type, data, content, archived, type_tags, created, updated FROM tracker_items WHERE {predicate_sql} ORDER BY {sort_sql(sort)}",
+                    f"SELECT workspace, id, issue_key, {local_key} AS local_key, type, data, content, archived, type_tags, created, updated FROM tracker_items WHERE {predicate_sql} ORDER BY {sort_sql(sort)}",
                     bindings,
                 ).fetchall()
                 total_count = len(rows) if include_total else None
                 validation_rows = connection.execute(
-                    """SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                    f"""SELECT workspace, id, issue_key, type, data, content, archived, type_tags, created, updated
                        FROM tracker_items
-                       WHERE workspace=? AND deleted_at IS NULL
+                       WHERE {scope.predicate} AND deleted_at IS NULL
                          AND (type <> 'timeline-link' OR json_extract(data,'$.relationshipType')='part-of-launch')
                        ORDER BY id ASC""",
-                    (workspace_path,),
+                    scope.paths,
                 ).fetchall()
+                aliases = self._graph_aliases(validation_rows, scope)
         except ReaderError:
             raise
         except sqlite3.OperationalError:
@@ -747,27 +754,28 @@ class NativeTrackerReader:
             if len(matching) != 1:
                 raise ReaderError("CURSOR_INVALID", "The query cursor no longer identifies a result row.")
             start_index = matching[0] + 1
-        page_rows = list(rows[start_index:start_index + limit + 1])
-        has_more = len(page_rows) > limit
-        page_rows = page_rows[:limit]
+        page_size = min(limit, page_bound) if page_bound else limit
+        page_rows = rows[start_index:start_index + page_size]
+        has_more = start_index + len(page_rows) < len(rows)
         nodes: list[dict[str, Any]] = []
         link_rows: list[tuple[sqlite3.Row, dict[str, Any]]] = []
         raw_fields: dict[str, dict[str, Any]] = {}
         for row in page_rows:
-            fields = self._flatten_custom_fields(self._parse_data(row))
+            fields = self._graph_fields(row, aliases)
             if row["type"] == "timeline-link":
                 link_rows.append((row, fields))
                 continue
             item = self._timeline_item(row, fields)
             item["type"] = item["primaryType"]
+            item.update(scope.describe(row))
             nodes.append(item)
             raw_fields[item["id"]] = fields
-        edges, edge_findings = self._normalized_relationships(nodes, raw_fields, link_rows)
+        edges, edge_findings = self._normalized_relationships(nodes, raw_fields, link_rows, scope)
         all_validation_items: list[dict[str, Any]] = []
         all_validation_fields: dict[str, dict[str, Any]] = {}
         all_validation_links: list[tuple[sqlite3.Row, dict[str, Any]]] = []
         for row in validation_rows:
-            fields = self._flatten_custom_fields(self._parse_data(row))
+            fields = self._graph_fields(row, aliases)
             if row["type"] == "timeline-link":
                 all_validation_links.append((row, fields))
             elif not row["archived"]:
@@ -829,7 +837,7 @@ class NativeTrackerReader:
             if str(row["id"]) in validation_link_ids
         ]
         validation_edges, validation_edge_findings = self._normalized_relationships(
-            validation_items, validation_fields, validation_links
+            validation_items, validation_fields, validation_links, scope
         )
         rollup_source_ids = sorted({
             edge["sourceId"] for edge in validation_edges
@@ -839,16 +847,16 @@ class NativeTrackerReader:
             placeholders = ",".join("?" for _ in rollup_source_ids)
             with self._connect() as connection:
                 dependency_rows = connection.execute(
-                    f"""SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                        FROM tracker_items WHERE workspace=? AND deleted_at IS NULL AND type='timeline-link'
+                    f"""SELECT workspace, id, issue_key, type, data, content, archived, type_tags, created, updated
+                        FROM tracker_items WHERE {scope.predicate} AND deleted_at IS NULL AND type='timeline-link'
                           AND json_extract(data,'$.relationshipType')='depends-on'
                           AND json_extract(data,'$.sourceItem.itemId') IN ({placeholders})
                         ORDER BY id ASC""",
-                    (workspace_path, *rollup_source_ids),
+                    (*scope.paths, *rollup_source_ids),
                 ).fetchall()
             if dependency_rows:
                 dependency_links = [
-                    (row, self._flatten_custom_fields(self._parse_data(row)))
+                    (row, self._graph_fields(row, aliases))
                     for row in dependency_rows
                 ]
                 validation_links.extend(dependency_links)
@@ -869,7 +877,7 @@ class NativeTrackerReader:
                     for item_id in validation_node_ids
                 }
                 validation_edges, validation_edge_findings = self._normalized_relationships(
-                    validation_items, validation_fields, validation_links
+                    validation_items, validation_fields, validation_links, scope
                 )
         self._apply_launch_rollups(validation_items, validation_edges)
         rollups = {item["id"]: item.get("launchRollup") for item in validation_items if item.get("launchRollup")}
@@ -944,7 +952,7 @@ class NativeTrackerReader:
                 "totalCount": total_count,
                 "returnedCount": len(page_rows),
                 "hasMore": has_more,
-                "nextCursor": encode_cursor(sort, str(page_rows[-1]["id"])) if has_more and page_rows else None,
+                "nextCursor": encode_cursor(sort, str(page_rows[-1]["id"]), cursor_scope) if has_more and page_rows else None,
                 "truncated": False,
                 "resultsComplete": not has_more,
                 "continuationRequired": has_more,
@@ -983,9 +991,15 @@ class NativeTrackerReader:
                 "sourceRelationshipCount": int(source_counts[1] or 0),
             }
         )
-        return self._fit_graph_result(result, sort)
+        if scope.linked and self._json_size(result) > MAX_RESULT_BYTES - 512:
+            # Nodes and explicit edge records share one sorted input stream.
+            # Refit a prefix so no trimmed record is skipped by the next cursor.
+            if len(page_rows) > 1:
+                return self.query_items(params, page_bound=len(page_rows) // 2)
+            raise ReaderError("RESPONSE_TOO_LARGE", "One linked query record and its validation exceed the response limit.")
+        return self._fit_graph_result(result, sort, cursor_scope)
 
-    def traverse_graph(self, params: Mapping[str, Any]) -> dict[str, Any]:
+    def traverse_graph(self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None) -> dict[str, Any]:
         """Traverse normalized relationships from one or more bounded roots."""
         started = time.perf_counter()
         allowed = {"workspacePath", "roots", "membership", "expand", "nodeWhere", "limits", "failOn", "savedQuery", "paginate", "cursor", "maxCustomFieldsDepth"}
@@ -995,6 +1009,7 @@ class NativeTrackerReader:
         workspace_path = params.get("workspacePath")
         if not isinstance(workspace_path, str) or not Path(workspace_path).is_absolute():
             raise ReaderError("WORKSPACE_UNAVAILABLE", "Traversal requires an open local workspace.")
+        scope = scope or tracker_scope(workspace_path, incoming=True)
         self._load_registry(workspace_path)
         self._custom_fields_max_depth = self._validated_custom_fields_depth(params)
         expanded: dict[str, Any] = dict(params)
@@ -1052,6 +1067,7 @@ class NativeTrackerReader:
                     workspace_path,
                     query_echo,
                     started,
+                    scope=scope,
                     paginate=paginate,
                     cursor=cursor,
                     max_receipts=max_receipts,
@@ -1103,30 +1119,29 @@ class NativeTrackerReader:
                 schema_discovery = self._schema_discovery(
                     workspace_path, connection
                 )
-                rows = connection.execute(
-                    "SELECT id, issue_key, type, data, content, archived, type_tags, created, updated FROM tracker_items WHERE workspace=? AND deleted_at IS NULL ORDER BY id ASC",
-                    (workspace_path,),
-                ).fetchall()
+                rows = self._graph_rows(connection, scope)
         except ReaderError:
             raise
         except sqlite3.OperationalError:
             raise ReaderError("DATABASE_READ_FAILED", "The Nimbalyst tracker database could not be traversed safely.") from None
         item_rows = [row for row in rows if row["type"] != "timeline-link"]
         link_db_rows = [row for row in rows if row["type"] == "timeline-link"]
+        aliases = self._graph_aliases(item_rows, scope)
         all_items: list[dict[str, Any]] = []
         fields_by_id: dict[str, dict[str, Any]] = {}
         row_by_id: dict[str, dict[str, Any]] = {}
         for row in item_rows:
-            fields = self._flatten_custom_fields(self._parse_data(row))
+            fields = self._graph_fields(row, aliases)
             item = self._timeline_item(row, fields)
+            item.update(scope.describe(row))
             item["type"] = item["primaryType"]
             item["archived"] = bool(row["archived"])
             all_items.append(item)
             fields_by_id[item["id"]] = fields
             row_by_id[item["id"]] = {key: row[key] for key in row.keys()}
         items_by_id = {item["id"]: item for item in all_items}
-        link_rows = [(row, self._flatten_custom_fields(self._parse_data(row))) for row in link_db_rows]
-        edges, normalization_findings = self._normalized_relationships(all_items, fields_by_id, link_rows)
+        link_rows = [(row, self._graph_fields(row, aliases)) for row in link_db_rows]
+        edges, normalization_findings = self._normalized_relationships(all_items, fields_by_id, link_rows, scope)
         traversal_edges = [
             edge for edge in edges
             if edge.get("state") not in {"retired", "unknown"}
@@ -1150,9 +1165,16 @@ class NativeTrackerReader:
         resolved_roots: list[str] = []
         allow_archived_root = archived_explicitly_allowed(node_where)
         for raw_root in roots:
-            matches = [item for item in all_items if raw_root in {item["id"], item.get("issueKey"), item.get("launchKey")}]
+            matches = [item for item in all_items if raw_root in {
+                item["id"], item.get("issueKey"), item.get("launchKey"), row_by_id[item["id"]]["local_key"],
+            }]
             if not allow_archived_root:
                 matches = [item for item in matches if not item.get("archived")]
+            accessible = [item for item in matches if not item.get("linked") or
+                          (item["keyScope"] == "organization" and raw_root != row_by_id[item["id"]]["local_key"])]
+            if matches and not accessible:
+                raise scope.foreign_local_error(row_by_id[matches[0]["id"]]["workspace"])
+            matches = accessible
             if not matches:
                 raise ReaderError("ROOT_NOT_FOUND", "A traversal root was not found in the current workspace.", {"root": raw_root})
             if len(matches) > 1:
@@ -1279,6 +1301,7 @@ class NativeTrackerReader:
             raise ReaderError("VALIDATION_FAILED", "Traversal validation failed.", {"validation": validation})
         query_receipt = {
             **query_echo,
+            **({"workspaceScope": self._stable_fingerprint(scope.paths)} if scope.linked else {}),
             "roots": roots,
             "resolvedRoots": resolved_roots,
             "membership": membership,
@@ -1593,6 +1616,7 @@ class NativeTrackerReader:
         query_echo: Mapping[str, Any],
         started: float,
         *,
+        scope: WorkspaceScope,
         paginate: bool = False,
         cursor: Any = None,
         max_receipts: int = 500,
@@ -1654,14 +1678,7 @@ class NativeTrackerReader:
             with self._connect() as connection:
                 fingerprint = self._validate_schema(connection)
                 schema_discovery = self._schema_discovery(workspace_path, connection)
-                rows = connection.execute(
-                    """SELECT id, issue_key, type, data, content, archived, type_tags,
-                              created, updated
-                       FROM tracker_items
-                       WHERE workspace=? AND deleted_at IS NULL
-                       ORDER BY id ASC""",
-                    (workspace_path,),
-                ).fetchall()
+                rows = self._graph_rows(connection, scope)
         except ReaderError:
             raise
         except sqlite3.OperationalError:
@@ -1674,22 +1691,25 @@ class NativeTrackerReader:
         link_db_rows = [row for row in rows if row["type"] == "timeline-link"]
         items: list[dict[str, Any]] = []
         fields_by_id: dict[str, dict[str, Any]] = {}
+        aliases = self._graph_aliases(item_rows, scope)
         for row in item_rows:
-            fields = self._flatten_custom_fields(self._parse_data(row))
+            fields = self._graph_fields(row, aliases)
             item = self._timeline_item(row, fields)
+            item.update(scope.describe(row))
             item["type"] = item["primaryType"]
             item["archived"] = bool(row["archived"])
             items.append(item)
             fields_by_id[item["id"]] = fields
         items_by_id = {item["id"]: item for item in items}
         link_rows = [
-            (row, self._flatten_custom_fields(self._parse_data(row)))
+            (row, self._graph_fields(row, aliases))
             for row in link_db_rows
         ]
         edges, normalization_findings = self._normalized_relationships(
             items,
             fields_by_id,
             link_rows,
+            scope,
         )
         live_edges = [
             edge for edge in edges
@@ -3256,20 +3276,26 @@ class NativeTrackerReader:
             "maxCustomFieldsDepth": max_custom_fields_depth,
         }
 
-    def _find_tracker(self, workspace_path: str, tracker_id: str) -> tuple[sqlite3.Row, str]:
+    @staticmethod
+    def _local_key_column(connection: sqlite3.Connection) -> str:
+        # Machine-local keys were added after the first supported tracker schema.
+        return "local_key" if any(row[1] == "local_key" for row in connection.execute("PRAGMA table_info(tracker_items)")) else "NULL"
+
+    def _find_tracker(self, scope: WorkspaceScope, tracker_id: str) -> tuple[sqlite3.Row, str]:
         try:
             with self._connect() as connection:
                 fingerprint = self._validate_schema(connection)
+                local_key = self._local_key_column(connection)
                 rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                    f"""
+                    SELECT workspace, id, issue_key, {local_key} AS local_key, type, data, content, archived, type_tags, created, updated
                     FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND (issue_key = ? OR id = ?)
-                    LIMIT 2
+                    WHERE {scope.predicate}
+                      AND deleted_at IS NULL {"AND archived = 0" if scope.linked else ""}
+                      AND (issue_key = ? OR id = ? OR {local_key} = ?)
+                    ORDER BY id
                     """,
-                    (workspace_path, tracker_id, tracker_id),
+                    (*scope.paths, tracker_id, tracker_id, tracker_id),
                 ).fetchall()
         except ReaderError:
             raise
@@ -3288,16 +3314,21 @@ class NativeTrackerReader:
         if not rows:
             raise ReaderError(
                 "TRACKER_NOT_FOUND",
-                "No matching tracker item exists in the current workspace.",
+                "No matching tracker item exists in the current or linked workspaces." if scope.linked else "No matching tracker item exists in the current workspace.",
                 {"trackerId": tracker_id},
             )
-        if len(rows) > 1:
+        accessible = [row for row in rows if scope.local(row["workspace"]) or
+                      (row["issue_key"] and not local_issue_key(row["issue_key"])
+                       and not local_issue_key(tracker_id) and tracker_id != row["local_key"])]
+        if not accessible:
+            raise scope.foreign_local_error(rows[0]["workspace"])
+        if len(accessible) > 1:
             raise ReaderError(
                 "TRACKER_AMBIGUOUS",
-                "More than one matching tracker item exists in the current workspace.",
+                "More than one matching tracker item exists in the selected workspaces.",
                 {"trackerId": tracker_id},
             )
-        return rows[0], fingerprint
+        return accessible[0], fingerprint
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -3908,11 +3939,56 @@ class NativeTrackerReader:
             "updated": self._date_time_string(row["updated"]),
         }
 
+    def _graph_rows(self, connection: sqlite3.Connection, scope: WorkspaceScope) -> list[sqlite3.Row]:
+        local_key = self._local_key_column(connection)
+        return connection.execute(
+            f"""SELECT workspace, id, issue_key, {local_key} AS local_key, type, data,
+                       content, archived, type_tags, created, updated
+                FROM tracker_items WHERE {scope.predicate} AND deleted_at IS NULL ORDER BY id""",
+            scope.paths,
+        ).fetchall()
+
+    @staticmethod
+    def _graph_aliases(rows: list[sqlite3.Row], scope: WorkspaceScope) -> dict[str, str | None]:
+        aliases: dict[str, str | None] = {}
+        if scope.linked:
+            for row in rows:
+                key = row["issue_key"]
+                if row["type"] != "timeline-link" and not row["archived"] and key and not local_issue_key(key):
+                    aliases[key] = None if key in aliases else row["id"]
+        return aliases
+
+    def _graph_fields(self, row: sqlite3.Row, aliases: Mapping[str, str | None]) -> dict[str, Any]:
+        fields = self._flatten_custom_fields(self._parse_data(row))
+        if not aliases:
+            return fields
+
+        def resolve(value: Any) -> Any:
+            if isinstance(value, list):
+                return [resolve(entry) for entry in value]
+            if isinstance(value, dict):
+                key = value.get("itemId") or value.get("id") or value.get("issueKey")
+            else:
+                key = value
+            if not isinstance(key, str) or key not in aliases:
+                return value
+            if aliases[key] is None:
+                raise ReaderError("TRACKER_AMBIGUOUS", "A relationship key matches multiple linked tracker items.", {"issueKey": key})
+            return {**(value if isinstance(value, dict) else {}), "itemId": aliases[key], "issueKey": key}
+
+        for field in ("sourceItem", "targetItem", "collection", "items", "blocks", "blockers", "implements",
+                      "waitingOn", "related", "sourceItems", "milestone", "deliverables", "entryEvidence",
+                      "exitEvidence", "evidenceSources"):
+            if field in fields:
+                fields[field] = resolve(fields[field])
+        return fields
+
     def _normalized_relationships(
         self,
         items: list[dict[str, Any]],
         raw_fields_by_id: Mapping[str, Mapping[str, Any]],
         link_rows: list[tuple[sqlite3.Row, dict[str, Any]]],
+        scope: WorkspaceScope | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         items_by_id = {item["id"]: item for item in items}
         edges: list[dict[str, Any]] = []
@@ -3968,6 +4044,7 @@ class NativeTrackerReader:
             evidence_sources = self._relationship_targets(fields.get("evidenceSources"))
             edge = {
                 "id": link_id,
+                **(scope.describe(row) if scope else {}),
                 "issueKey": row["issue_key"] if isinstance(row["issue_key"], str) else None,
                 "sourceId": source_id,
                 "sourceIssueKey": source.get("issueKey"),
@@ -4048,6 +4125,12 @@ class NativeTrackerReader:
             "deliverables": ("contributes-to", True, None, True),
             "collection": ("in-collection", False, None, False),
         }
+        if scope and scope.linked:
+            inline_specs.update({
+                "items": ("in-collection", True, None, False),
+                "blocks": ("depends-on", True, "hard-serial", False),
+                "implements": ("implements", False, None, False),
+            })
         seen_symmetric: set[tuple[str, str, str]] = set()
         for item in items:
             if item.get("archived"):
@@ -4070,6 +4153,9 @@ class NativeTrackerReader:
                     )
                     if key in explicit_keys:
                         continue
+                    if scope and scope.linked:
+                        # The host may store both inline ends of the same relationship.
+                        explicit_keys.add(key)
                     if relationship_type == "related":
                         symmetric_key = (relationship_type, *sorted((source_id, target_id)))
                         if symmetric_key in seen_symmetric:
@@ -4082,6 +4168,7 @@ class NativeTrackerReader:
                     edges.append(
                         {
                             "id": f"{id_prefix}-{hashlib.sha256(stable_seed.encode('utf-8')).hexdigest()[:20]}",
+                            **({"sourceWorkspace": item["sourceWorkspace"]} if "sourceWorkspace" in item else {}),
                             "issueKey": None,
                             "sourceId": source_id,
                             "sourceIssueKey": source_item.get("issueKey") if source_item else None,
@@ -4812,7 +4899,9 @@ class NativeTrackerReader:
         tracker_id: str,
         raw_comments: Any,
         params: Mapping[str, Any],
+        scope: WorkspaceScope,
     ) -> dict[str, Any]:
+        cursor_scope = self._stable_fingerprint([scope.current, scope.paths, tracker_id, params.get("sinceMs")]) if scope.linked else None
         comments = raw_comments if isinstance(raw_comments, list) else []
         normalized = []
         for ordinal, raw in enumerate(comments):
@@ -4847,7 +4936,7 @@ class NativeTrackerReader:
 
         cursor = params.get("cursor")
         if cursor:
-            cursor_data = self._decode_cursor(cursor, params["order"])
+            cursor_data = self._decode_cursor(cursor, params["order"], cursor_scope)
             cursor_key = (cursor_data["createdAt"], cursor_data["id"])
             if reverse:
                 normalized = [
@@ -4867,15 +4956,17 @@ class NativeTrackerReader:
                 "limit": limit,
                 "returned": len(page_items),
                 "hasMore": has_more,
-                "nextCursor": self._encode_cursor(page_items[-1], params["order"])
+                "nextCursor": self._encode_cursor(page_items[-1], params["order"], cursor_scope)
                 if has_more and page_items
                 else None,
             },
             "_cursorOrder": params["order"],
+            "_cursorScope": cursor_scope,
         }
 
     def _fit_result(self, result: dict[str, Any]) -> dict[str, Any]:
         cursor_order = result.pop("_cursorOrder", "newest")
+        cursor_scope = result.pop("_cursorScope", None)
         comments = result["comments"]
         while comments and self._json_size(result) > MAX_RESULT_BYTES:
             comments.pop()
@@ -4888,7 +4979,7 @@ class NativeTrackerReader:
                 "id": comments[-1]["id"],
                 "_createdMs": last_created,
             }
-            result["page"]["nextCursor"] = self._encode_cursor(cursor_item, cursor_order)
+            result["page"]["nextCursor"] = self._encode_cursor(cursor_item, cursor_order, cursor_scope)
         if self._json_size(result) > MAX_RESULT_BYTES:
             raise ReaderError(
                 "RESPONSE_TOO_LARGE",
@@ -5122,7 +5213,7 @@ class NativeTrackerReader:
         encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    def _fit_graph_result(self, result: dict[str, Any], sort: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    def _fit_graph_result(self, result: dict[str, Any], sort: list[dict[str, str]] | None = None, cursor_scope: str | None = None) -> dict[str, Any]:
         removed = False
         findings_trimmed = False
         # Trim against a margined budget: page continuation metadata and the
@@ -5148,7 +5239,7 @@ class NativeTrackerReader:
             if sort:
                 last_id = result["nodes"][-1]["id"] if result["nodes"] else result["edges"][-1]["id"] if result["edges"] else None
                 if last_id:
-                    result["page"]["nextCursor"] = encode_cursor(sort, last_id)
+                    result["page"]["nextCursor"] = encode_cursor(sort, last_id, cursor_scope)
         result["page"]["returnedCount"] = len(result["nodes"]) + len(result["boundaryNodes"])
         next_cursor = result["page"].get("nextCursor")
         result["page"]["hasMore"] = next_cursor is not None
@@ -5458,20 +5549,22 @@ class NativeTrackerReader:
             return "1970-01-01T00:00:00.000Z"
 
     @staticmethod
-    def _encode_cursor(item: Mapping[str, Any], order: str) -> str:
+    def _encode_cursor(item: Mapping[str, Any], order: str, scope: str | None = None) -> str:
         payload = {
             "v": 1,
             "createdAt": item["_createdMs"],
             "id": item["id"],
             "order": order,
         }
+        if scope:
+            payload["scope"] = scope
         encoded = base64.urlsafe_b64encode(
             json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         ).decode("ascii")
         return encoded.rstrip("=")
 
     @staticmethod
-    def _decode_cursor(cursor: str, order: str) -> dict[str, Any]:
+    def _decode_cursor(cursor: str, order: str, scope: str | None = None) -> dict[str, Any]:
         try:
             padding = "=" * (-len(cursor) % 4)
             payload = json.loads(base64.urlsafe_b64decode(cursor + padding).decode("utf-8"))
@@ -5479,6 +5572,7 @@ class NativeTrackerReader:
                 not isinstance(payload, dict)
                 or payload.get("v") != 1
                 or payload.get("order") != order
+                or payload.get("scope") != scope
                 or not isinstance(payload.get("createdAt"), int)
                 or not isinstance(payload.get("id"), str)
             ):
