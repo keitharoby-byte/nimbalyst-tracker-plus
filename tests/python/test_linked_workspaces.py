@@ -161,6 +161,30 @@ class LinkedWorkspaceTests(unittest.TestCase):
             self.get("FAC-1033")
         self.assertEqual(caught.exception.code, "TRACKER_NOT_FOUND")
 
+    def test_query_launch_rollup_includes_dependencies_with_issue_key_endpoints(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            entries = (
+                ("launch", "FAC-1018", "launch", {"title": "Launch"}),
+                ("member-link", None, "timeline-link", {
+                    "sourceItem": {"itemId": "work"}, "targetItem": {"itemId": "launch"},
+                    "relationshipType": "part-of-launch", "status": "active", "scopeRole": "core",
+                }),
+                ("blocking-link", None, "timeline-link", {
+                    "sourceItem": {"issueKey": "CMP-1"}, "targetItem": {"itemId": "plan"},
+                    "relationshipType": "depends-on", "status": "active", "hardness": "hard-serial",
+                }),
+            )
+            for item_id, key, kind, data in entries:
+                db.execute("""INSERT INTO tracker_items
+                    (workspace,id,issue_key,type,data,created,updated,last_indexed)
+                    VALUES (?,?,?,?,?,'2026-01-01','2026-01-01','2026-01-01')""",
+                           (self.hub, item_id, key, kind, json.dumps(data)))
+            db.commit()
+        result = self.reader.query_items({
+            "workspacePath": self.cell, "where": {"field": "id", "op": "eq", "value": "launch"},
+        })
+        self.assertEqual(result["nodes"][0]["launchRollup"]["activeHardBlockers"], 1)
+
     def test_composed_traversal_accepts_its_selected_linked_row_ids(self):
         query_path = Path(self.cell) / ".nimbalyst" / "tracker-plus.queries.json"
         query_path.parent.mkdir(parents=True)

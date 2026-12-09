@@ -864,20 +864,29 @@ class NativeTrackerReader:
         validation_edges, validation_edge_findings = self._normalized_relationships(
             validation_items, validation_fields, validation_links, scope
         )
-        rollup_source_ids = sorted({
+        rollup_source_ids = {
             edge["sourceId"] for edge in validation_edges
             if edge.get("relationshipType") == "part-of-launch" and edge.get("state") == "active" and edge.get("scopeRole") in {"core", "acceptance"}
-        } | selected_launch_ids)
+        } | selected_launch_ids
         if rollup_source_ids:
-            placeholders = ",".join("?" for _ in rollup_source_ids)
+            source_refs = sorted(rollup_source_ids | {
+                key for key, candidates in aliases.items() if rollup_source_ids.intersection(candidates)
+            })
+            placeholders = ",".join("?" for _ in source_refs)
+            source_ref = "json_extract(data,'$.sourceItem.itemId')"
+            if scope.linked:
+                source_ref = f"""CASE WHEN json_type(data,'$.sourceItem')='text'
+                    THEN json_extract(data,'$.sourceItem')
+                    ELSE COALESCE({source_ref}, json_extract(data,'$.sourceItem.id'),
+                                  json_extract(data,'$.sourceItem.issueKey')) END"""
             with self._connect() as connection:
                 dependency_rows = connection.execute(
                     f"""SELECT workspace, id, issue_key, type, data, content, archived, type_tags, created, updated
                         FROM tracker_items WHERE {scope.predicate} AND deleted_at IS NULL AND type='timeline-link'
                           AND json_extract(data,'$.relationshipType')='depends-on'
-                          AND json_extract(data,'$.sourceItem.itemId') IN ({placeholders})
+                          AND ({source_ref}) IN ({placeholders})
                         ORDER BY id ASC""",
-                    (*scope.paths, *rollup_source_ids),
+                    (*scope.paths, *source_refs),
                 ).fetchall()
             if dependency_rows:
                 dependency_links = [
