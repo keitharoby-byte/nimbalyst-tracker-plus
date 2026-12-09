@@ -53,9 +53,10 @@ registered in Nimbalyst.
 
 The setting takes effect on the next call. Every linked workspace is read-only.
 Get, comment history, and predicate queries search the calling
-workspace and its direct links. Traversal also includes workspaces that link
-directly to the current one, so a release can find incoming tasks. Links are
-one hop. Timeline and report generation stay scoped to their own workspace.
+workspace and its direct links. Traversal can also follow backlinks from
+workspaces that link directly to the current one, so a release can find incoming
+tasks. Traversal roots stay in the current workspace or its outgoing links.
+Links are one hop. Timeline and report generation stay in their own workspace.
 
 For example, run `native_tracker_get_with_comments` with
 `{"trackerId":"FAC-1033"}` from Companion. In linked results,

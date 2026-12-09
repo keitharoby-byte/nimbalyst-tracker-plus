@@ -28,6 +28,7 @@ def _path_key(path: str) -> str:
 class WorkspaceScope:
     current: str
     paths: tuple[str, ...]
+    incoming_only: frozenset[str] = frozenset()
 
     @property
     def linked(self) -> bool:
@@ -43,6 +44,15 @@ class WorkspaceScope:
 
     def local(self, path: str) -> bool:
         return _path_key(path) == _path_key(self.current)
+
+    def can_start_at(self, path: str) -> bool:
+        return _path_key(path) not in self.incoming_only
+
+    def outbound_scope(self) -> WorkspaceScope:
+        if not self.incoming_only:
+            return self
+        paths = tuple(path for path in self.paths if self.can_start_at(path))
+        return WorkspaceScope(self.current, paths if len(paths) > 1 else (self.current,))
 
     def label(self, path: str) -> str:
         name = Path(path).name or "workspace"
@@ -83,6 +93,7 @@ def tracker_scope(current: str, *, incoming: bool = False) -> WorkspaceScope:
         if not isinstance(settings, dict) or set(settings) != {"workspaces"} or not isinstance(settings["workspaces"], dict):
             raise ValueError
         paths = {_path_key(current): current}
+        outgoing = set(paths)
         for owner, entry in settings["workspaces"].items():
             if not Path(owner).is_absolute() or not isinstance(entry, dict) or set(entry) != {"linkedTrackerWorkspaces"}:
                 raise ValueError
@@ -97,11 +108,16 @@ def tracker_scope(current: str, *, incoming: bool = False) -> WorkspaceScope:
                 if not isinstance(link, str) or not Path(link).is_absolute():
                     raise ValueError
                 if _path_key(owner) == _path_key(current):
-                    paths.setdefault(_path_key(link), os.path.normpath(link))
+                    key = _path_key(link)
+                    paths.setdefault(key, os.path.normpath(link))
+                    outgoing.add(key)
                 if incoming and _path_key(link) == _path_key(current):
                     paths.setdefault(_path_key(owner), os.path.normpath(owner))
         if len(paths) > 1:
-            return WorkspaceScope(current, tuple(sorted(os.path.normpath(p) for p in paths.values())))
+            return WorkspaceScope(
+                current, tuple(sorted(os.path.normpath(p) for p in paths.values())),
+                frozenset(paths.keys() - outgoing),
+            )
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError, RecursionError):

@@ -68,6 +68,12 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
 
+class AmbiguousRelationship(dict):
+    def __init__(self, issue_key: str, candidate_ids: list[str]):
+        super().__init__(issueKey=issue_key)
+        self.candidate_ids = candidate_ids
+
+
 class NativeTrackerReader:
     """Open a fresh read-only SQLite connection for each bounded operation."""
 
@@ -770,7 +776,6 @@ class NativeTrackerReader:
             item.update(scope.describe(row))
             nodes.append(item)
             raw_fields[item["id"]] = fields
-        edges, edge_findings = self._normalized_relationships(nodes, raw_fields, link_rows, scope)
         all_validation_items: list[dict[str, Any]] = []
         all_validation_fields: dict[str, dict[str, Any]] = {}
         all_validation_links: list[tuple[sqlite3.Row, dict[str, Any]]] = []
@@ -780,10 +785,30 @@ class NativeTrackerReader:
                 all_validation_links.append((row, fields))
             elif not row["archived"]:
                 item = self._timeline_item(row, fields)
+                item.update(scope.describe(row))
                 all_validation_items.append(item)
                 all_validation_fields[item["id"]] = fields
 
         selected_node_ids = {node["id"] for node in nodes}
+        if scope.linked:
+            # Deduplicate across the selection before assigning each edge to
+            # the page containing the row chosen to represent it.
+            matching_ids = {str(row["id"]) for row in rows}
+            page_ids = {str(row["id"]) for row in page_rows}
+            matching_links = [
+                (row, self._graph_fields(row, aliases))
+                for row in rows if row["type"] == "timeline-link"
+            ]
+            edges, edge_findings = self._normalized_relationships(
+                [item for item in all_validation_items if item["id"] in matching_ids],
+                all_validation_fields, matching_links, scope, emit_rows=page_ids,
+            )
+            edge_findings = [
+                finding for finding in edge_findings
+                if page_ids.intersection(finding["itemIds"]) or page_ids.intersection(finding["relationshipIds"])
+            ]
+        else:
+            edges, edge_findings = self._normalized_relationships(nodes, raw_fields, link_rows, scope)
         selected_launch_ids = {
             node["id"] for node in nodes
             if node.get("primaryType") == "launch" and not node.get("archived")
@@ -999,7 +1024,10 @@ class NativeTrackerReader:
             raise ReaderError("RESPONSE_TOO_LARGE", "One linked query record and its validation exceed the response limit.")
         return self._fit_graph_result(result, sort, cursor_scope)
 
-    def traverse_graph(self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None) -> dict[str, Any]:
+    def traverse_graph(
+        self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None,
+        selected_root_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
         """Traverse normalized relationships from one or more bounded roots."""
         started = time.perf_counter()
         allowed = {"workspacePath", "roots", "membership", "expand", "nodeWhere", "limits", "failOn", "savedQuery", "paginate", "cursor", "maxCustomFieldsDepth"}
@@ -1067,7 +1095,7 @@ class NativeTrackerReader:
                     workspace_path,
                     query_echo,
                     started,
-                    scope=scope,
+                    scope=scope.outbound_scope(),
                     paginate=paginate,
                     cursor=cursor,
                     max_receipts=max_receipts,
@@ -1142,6 +1170,13 @@ class NativeTrackerReader:
         items_by_id = {item["id"]: item for item in all_items}
         link_rows = [(row, self._graph_fields(row, aliases)) for row in link_db_rows]
         edges, normalization_findings = self._normalized_relationships(all_items, fields_by_id, link_rows, scope)
+        incoming_ids = {
+            row["id"] for row in item_rows if not scope.can_start_at(row["workspace"])
+        }
+        edges = [
+            edge for edge in edges
+            if edge["targetId"] not in incoming_ids
+        ] if incoming_ids else edges
         traversal_edges = [
             edge for edge in edges
             if edge.get("state") not in {"retired", "unknown"}
@@ -1165,15 +1200,29 @@ class NativeTrackerReader:
         resolved_roots: list[str] = []
         allow_archived_root = archived_explicitly_allowed(node_where)
         for raw_root in roots:
-            matches = [item for item in all_items if raw_root in {
-                item["id"], item.get("issueKey"), item.get("launchKey"), row_by_id[item["id"]]["local_key"],
-            }]
+            if raw_root in selected_root_ids:
+                matches = [items_by_id[raw_root]] if raw_root in items_by_id else []
+            else:
+                matches = [item for item in all_items if raw_root in {
+                    item["id"], item.get("issueKey"), item.get("launchKey"), row_by_id[item["id"]]["local_key"],
+                }]
             if not allow_archived_root:
                 matches = [item for item in matches if not item.get("archived")]
-            accessible = [item for item in matches if not item.get("linked") or
-                          (item["keyScope"] == "organization" and raw_root != row_by_id[item["id"]]["local_key"])]
-            if matches and not accessible:
-                raise scope.foreign_local_error(row_by_id[matches[0]["id"]]["workspace"])
+            accessible = [
+                item for item in matches
+                if item["id"] not in incoming_ids and (
+                    not item.get("linked")
+                    or (item["id"] == raw_root and raw_root in selected_root_ids)
+                    or (item["keyScope"] == "organization" and raw_root != row_by_id[item["id"]]["local_key"])
+                )
+            ]
+            if not accessible:
+                private_matches = [
+                    item for item in matches
+                    if item["id"] not in incoming_ids or local_issue_key(raw_root)
+                ]
+                if private_matches:
+                    raise scope.foreign_local_error(row_by_id[private_matches[0]["id"]]["workspace"])
             matches = accessible
             if not matches:
                 raise ReaderError("ROOT_NOT_FOUND", "A traversal root was not found in the current workspace.", {"root": raw_root})
@@ -1301,7 +1350,9 @@ class NativeTrackerReader:
             raise ReaderError("VALIDATION_FAILED", "Traversal validation failed.", {"validation": validation})
         query_receipt = {
             **query_echo,
-            **({"workspaceScope": self._stable_fingerprint(scope.paths)} if scope.linked else {}),
+            **({"workspaceScope": self._stable_fingerprint(
+                [scope.paths, sorted(scope.incoming_only)]
+            )} if scope.linked else {}),
             "roots": roots,
             "resolvedRoots": resolved_roots,
             "membership": membership,
@@ -1572,7 +1623,8 @@ class NativeTrackerReader:
                     "truncation": bool(fail_on.get("truncation", False)),
                     "validation": bool(fail_on.get("validation", False)),
                 },
-            }
+            },
+            selected_root_ids=frozenset(root_ids[:root_cap]),
         )
         traversal["query"] = {
             **dict(query_echo),
@@ -2300,16 +2352,18 @@ class NativeTrackerReader:
             **selected_relationships,
             **launch_validation_relationships,
         }
-        scoped_normalization_findings = [
-            finding for finding in normalization_findings
-            if set(finding.get("relationshipIds", [])).intersection(validation_relationships)
-        ]
         validation_root_ids = selected_root_ids
         validation_node_ids = validation_item_ids | validation_root_ids | {
             endpoint
             for edge in selected_edge_list
             for endpoint in (edge["sourceId"], edge["targetId"])
         }
+        scoped_normalization_findings = [
+            finding for finding in normalization_findings
+            if set(finding.get("relationshipIds", [])).intersection(validation_relationships)
+            or (finding["code"] == "ambiguous-relationship-key"
+                and validation_node_ids.intersection(finding["itemIds"]))
+        ]
         selected_nodes = [
             items_by_id[item_id]
             for item_id in sorted(validation_node_ids)
@@ -3291,7 +3345,7 @@ class NativeTrackerReader:
                     SELECT workspace, id, issue_key, {local_key} AS local_key, type, data, content, archived, type_tags, created, updated
                     FROM tracker_items
                     WHERE {scope.predicate}
-                      AND deleted_at IS NULL {"AND archived = 0" if scope.linked else ""}
+                      AND deleted_at IS NULL
                       AND (issue_key = ? OR id = ? OR {local_key} = ?)
                     ORDER BY id
                     """,
@@ -3311,6 +3365,8 @@ class NativeTrackerReader:
                 "The Nimbalyst tracker database could not be read safely.",
             ) from None
 
+        if scope.linked:
+            rows = [row for row in rows if scope.local(row["workspace"]) or not row["archived"]]
         if not rows:
             raise ReaderError(
                 "TRACKER_NOT_FOUND",
@@ -3949,16 +4005,16 @@ class NativeTrackerReader:
         ).fetchall()
 
     @staticmethod
-    def _graph_aliases(rows: list[sqlite3.Row], scope: WorkspaceScope) -> dict[str, str | None]:
-        aliases: dict[str, str | None] = {}
+    def _graph_aliases(rows: list[sqlite3.Row], scope: WorkspaceScope) -> dict[str, list[str]]:
+        aliases: dict[str, list[str]] = {}
         if scope.linked:
             for row in rows:
                 key = row["issue_key"]
                 if row["type"] != "timeline-link" and not row["archived"] and key and not local_issue_key(key):
-                    aliases[key] = None if key in aliases else row["id"]
+                    aliases.setdefault(key, []).append(row["id"])
         return aliases
 
-    def _graph_fields(self, row: sqlite3.Row, aliases: Mapping[str, str | None]) -> dict[str, Any]:
+    def _graph_fields(self, row: sqlite3.Row, aliases: Mapping[str, list[str]]) -> dict[str, Any]:
         fields = self._flatten_custom_fields(self._parse_data(row))
         if not aliases:
             return fields
@@ -3972,9 +4028,10 @@ class NativeTrackerReader:
                 key = value
             if not isinstance(key, str) or key not in aliases:
                 return value
-            if aliases[key] is None:
-                raise ReaderError("TRACKER_AMBIGUOUS", "A relationship key matches multiple linked tracker items.", {"issueKey": key})
-            return {**(value if isinstance(value, dict) else {}), "itemId": aliases[key], "issueKey": key}
+            candidates = aliases[key]
+            if len(candidates) > 1:
+                return AmbiguousRelationship(key, candidates)
+            return {**(value if isinstance(value, dict) else {}), "itemId": candidates[0], "issueKey": key}
 
         for field in ("sourceItem", "targetItem", "collection", "items", "blocks", "blockers", "implements",
                       "waitingOn", "related", "sourceItems", "milestone", "deliverables", "entryEvidence",
@@ -3989,16 +4046,32 @@ class NativeTrackerReader:
         raw_fields_by_id: Mapping[str, Mapping[str, Any]],
         link_rows: list[tuple[sqlite3.Row, dict[str, Any]]],
         scope: WorkspaceScope | None = None,
+        *,
+        emit_rows: set[str] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         items_by_id = {item["id"]: item for item in items}
         edges: list[dict[str, Any]] = []
         findings: list[dict[str, Any]] = []
+
+        def report_ambiguous(fields: Mapping[str, Any], *, item_ids: list[str], link_ids: list[str]) -> None:
+            for value in fields.values():
+                for reference in value if isinstance(value, list) else [value]:
+                    if isinstance(reference, AmbiguousRelationship):
+                        findings.append(self._finding(
+                            "ambiguous-relationship-key", "error",
+                            f"Relationship key {reference['issueKey']} matches multiple linked tracker items.",
+                            item_ids=sorted(set([*item_ids, *reference.candidate_ids])),
+                            relationship_ids=link_ids,
+                        ))
+
         for row, fields in link_rows:
             if bool(row["archived"]):
                 continue
             sources = self._relationship_targets(fields.get("sourceItem"))
             targets = self._relationship_targets(fields.get("targetItem"))
             link_id = str(row["id"])
+            if scope and scope.linked:
+                report_ambiguous(fields, item_ids=[t["itemId"] for t in [*sources, *targets]], link_ids=[link_id])
             if len(sources) != 1 or len(targets) != 1:
                 findings.append(
                     self._finding(
@@ -4111,6 +4184,8 @@ class NativeTrackerReader:
             )
             for edge in edges
         }
+        if emit_rows is not None:
+            edges = [edge for edge in edges if edge["id"] in emit_rows]
 
         # Inline field synthesis: legacy fields plus the native built-in
         # `collection` field (relationshipTypeKey `in-collection`, item →
@@ -4136,6 +4211,8 @@ class NativeTrackerReader:
             if item.get("archived"):
                 continue
             fields = raw_fields_by_id[item["id"]]
+            if scope and scope.linked:
+                report_ambiguous(fields, item_ids=[item["id"]], link_ids=[])
             for field, (relationship_type, reverse, hardness, legacy) in inline_specs.items():
                 for target in self._relationship_targets(fields.get(field)):
                     source_id, target_id = (
@@ -4161,6 +4238,8 @@ class NativeTrackerReader:
                         if symmetric_key in seen_symmetric:
                             continue
                         seen_symmetric.add(symmetric_key)
+                    if emit_rows is not None and item["id"] not in emit_rows:
+                        continue
                     target_item = items_by_id.get(target_id)
                     source_item = items_by_id.get(source_id)
                     stable_seed = f"{source_id}|{relationship_type}|{target_id}"

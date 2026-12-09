@@ -37,6 +37,7 @@ class LinkedWorkspaceTests(unittest.TestCase):
                 (self.cell, "work", "CMP-1", "CMP.1", "task", {
                     "collection": {"issueKey": "FAC-1017"}, "blocks": ["PRE-467"], "implements": "PRE-467",
                 }),
+                (self.cell, "unrelated", "CMP-2", "CMP.2", "idea", {}),
                 (self.other, "outside", "OUT-1", "OUT.1", "task", {}),
             ]
             for workspace, item_id, key, local, kind, fields in rows:
@@ -107,6 +108,9 @@ class LinkedWorkspaceTests(unittest.TestCase):
         result = self.reader.traverse_graph({"workspacePath": self.hub, "roots": ["FAC-1017"]})
         self.assertEqual({n["id"] for n in result["nodes"]}, {"release", "work"})
         self.assertEqual(result["edges"][0]["sourceWorkspace"], "Companion")
+        with self.assertRaises(ReaderError) as caught:
+            self.reader.traverse_graph({"workspacePath": self.hub, "roots": ["CMP-2"]})
+        self.assertEqual(caught.exception.code, "ROOT_NOT_FOUND")
         result = self.reader.traverse_graph({
             "workspacePath": self.cell, "roots": ["CMP-1"],
             "expand": {"relationshipTypes": ["implements", "depends-on"], "direction": "both", "maxDepth": 1},
@@ -115,6 +119,70 @@ class LinkedWorkspaceTests(unittest.TestCase):
                          {("work", "implements", "feature"), ("feature", "depends-on", "work")})
         with self.assertRaises(ReaderError) as caught:
             self.reader.traverse_graph({"workspacePath": self.cell, "roots": ["DEI.18"]})
+        self.assertEqual(caught.exception.code, "TRACKER_OTHER_WORKSPACE")
+
+    def test_ambiguous_reference_is_scoped_to_affected_results(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE tracker_items SET issue_key='PRE-467' WHERE id='plan'")
+            db.commit()
+        for item_id, is_ambiguous in (("release", False), ("work", True)):
+            result = self.reader.query_items({
+                "workspacePath": self.cell, "where": {"field": "id", "op": "eq", "value": item_id},
+            })
+            self.assertEqual([node["id"] for node in result["nodes"]], [item_id])
+            self.assertEqual(any(f["code"] == "ambiguous-relationship-key"
+                                 for f in result["validation"]["findings"]), is_ambiguous)
+        result = self.reader.traverse_graph({"workspacePath": self.cell, "roots": ["FAC-1017"]})
+        self.assertIn("release", {node["id"] for node in result["nodes"]})
+
+    def test_paged_edges_match_a_single_page_with_reciprocal_fields(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE tracker_items SET data=json_set(data,'$.items',json('[\"CMP-1\"]')) WHERE id='release'")
+            db.execute("UPDATE tracker_items SET data=json_set(data,'$.blockers',json('[\"CMP-1\"]')) WHERE id='feature'")
+            db.commit()
+        request = {"workspacePath": self.cell, "where": {"field": "type", "op": "in", "value": ["task", "release", "feature"]}}
+        expected = self.reader.query_items(request)["edges"]
+        self.assertEqual(len(expected), 3)
+        paged = []
+        while True:
+            result = self.reader.query_items({**request, "limit": 1})
+            paged.extend(result["edges"])
+            if not result["page"]["hasMore"]:
+                break
+            request["cursor"] = result["page"]["nextCursor"]
+        self.assertEqual(sorted(paged, key=lambda edge: edge["id"]), expected)
+
+    def test_archived_local_rows_remain_readable_with_an_outgoing_link(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE tracker_items SET archived=1 WHERE id IN ('work','plan')")
+            db.commit()
+        self.assertEqual(self.get("CMP-1")["tracker"]["id"], "work")
+        with self.assertRaises(ReaderError) as caught:
+            self.get("FAC-1033")
+        self.assertEqual(caught.exception.code, "TRACKER_NOT_FOUND")
+
+    def test_composed_traversal_accepts_its_selected_linked_row_ids(self):
+        query_path = Path(self.cell) / ".nimbalyst" / "tracker-plus.queries.json"
+        query_path.parent.mkdir(parents=True)
+        query_path.write_text(json.dumps({
+            "version": 1,
+            "queries": {
+                "workspace-linked-selector": {
+                    "version": 1, "kind": "composed", "params": [],
+                    "definition": {
+                        "mode": "composed-v1",
+                        "select": {"where": {"field": "id", "op": "eq", "value": "private"}},
+                        "traverse": {},
+                    },
+                }
+            },
+        }), encoding="utf-8")
+        result = self.reader.traverse_graph({
+            "workspacePath": self.cell, "savedQuery": {"id": "workspace-linked-selector", "params": {}},
+        })
+        self.assertEqual([node["id"] for node in result["nodes"]], ["private"])
+        with self.assertRaises(ReaderError) as caught:
+            self.reader.traverse_graph({"workspacePath": self.cell, "roots": ["private"]})
         self.assertEqual(caught.exception.code, "TRACKER_OTHER_WORKSPACE")
 
     def test_ambiguous_issue_keys_and_invalid_links_fail_closed(self):
