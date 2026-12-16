@@ -22,6 +22,21 @@ columns, and a read-only connection without printing tracker content.
 7. During iteration use `extension_reload`, then check `extension_get_status`
    and the main-process extension logs.
 
+## Install a permanent copy
+
+For everyday use, install a release folder instead of this checkout. Builds here
+then cannot change or break the copy Nimbalyst is running, and it survives
+restarts.
+
+1. Run `npm run stage:release`. It builds, verifies, and copies the extension to
+   `%LOCALAPPDATA%\Nimbalyst-Tracker-Plus\releases\<version>-<hash>\`.
+2. Run `extension_install` with the folder path it prints.
+
+Each build gets its own folder, so you can update while Nimbalyst is running. To
+roll back, install an earlier folder. Delete old folders once nothing uses them.
+
+## Backend modules
+
 Tracker+ deliberately packages two backend modules. The read/query module
 registers comment orientation, predicate/saved queries, and bounded traversal
 (four tools). The projection module registers timeline sync and milestone
@@ -60,15 +75,56 @@ for the complete catalog contract and failure behavior.
 
 The installed extension and `.ntimeline` editor are available across Nimbalyst
 projects. Each call is still scoped to the workspace associated with that AI
-session. Install the supplied `launch`, `timeline-item`, `milestone`, and
-`timeline-link` schemas in each workspace that needs launch, schedule, and
+session. Register the schemas below in each workspace that needs schedule and
 relationship fields.
+
+## Register the schemas
+
+The templates are in [`schemas/`](../schemas), and are packaged in
+`dist/reader/` as `*.schema.yaml`.
+
+| Type | Template | How to register it |
+| --- | --- | --- |
+| `timeline-link` | `timeline-link.yaml` | `tracker_define_type` with `schema` |
+| `milestone` | `milestone.patch.yaml` | `tracker_define_type` with `patch` |
+| `task` | `task.patch.yaml` | `tracker_define_type` with `patch` |
+
+`milestone` and `task` are built-in Nimbalyst types, so they take patches. The
+patches only add; they remove nothing. The task patch adds optional schedule,
+risk, and delivery fields. Change its `type` to add them to `bug` or `plan` too.
+
+### Retiring `timeline-item`
+
+`timeline-item` was Tracker+'s own work type, from before it could use
+Nimbalyst's built-in types. Use normal tasks, bugs, and plans instead. Existing
+rows still appear in timelines. To convert them:
+
+1. Register the task patch.
+2. Change each row with `tracker_update`: `primaryType: task`,
+   `typeTags: [task]`. Tasks have no `planned` or `waiting` status, so use
+   `to-do` or `in-progress`. `executionConstraint` still records waiting.
+3. Delete the empty type with `tracker_delete_type`.
+
+Row IDs do not change, so `timeline-link` relationships keep working.
+
+**In a workspace shared with an organization, registering a type publishes it to
+every member.** Agree on it with your team first. To try a type privately,
+change `sharing: team` to `sharing: personal` before registering it. Use
+`tracker_define_type` rather than copying files into `.nimbalyst/trackers`:
+Nimbalyst rewrites that folder, and saving there updates the whole team.
+
+If you registered these types before 0.19.0, add the missing `category` to each
+status with `tracker_define_type`'s `patch` argument. Without it, Nimbalyst
+treats `achieved` milestones and `cleared` or `retired` relationships as open.
+For `milestone`, apply `milestone.patch.yaml` as is.
+
+Tracker+ also reads a `launch` type if your workspace defines one. No template
+is supplied for it.
 
 ## First timeline
 
-1. Define or copy the `launch`, `timeline-item`, `milestone`, and
-   `timeline-link` schemas into `.nimbalyst/trackers`.
-2. Create native launch, milestone, and timeline records, then create one
+1. [Register the schemas](#register-the-schemas).
+2. Create native milestone and timeline records, plus a launch if you use one, then create one
    `timeline-link` record per source/type/target edge.
 3. Call `native_tracker_sync_timeline` with an output such as
    `Tracker Timeline.ntimeline`.

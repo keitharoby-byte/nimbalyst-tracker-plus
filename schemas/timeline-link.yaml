@@ -1,0 +1,233 @@
+type: timeline-link
+displayName: Timeline Relationship
+displayNamePlural: Timeline Relationships
+icon: conversion_path
+color: '#14b8a6'
+modes:
+  inline: true
+  fullDocument: false
+idPrefix: rel
+idFormat: ulid
+fields:
+  - name: title
+    type: string
+    required: true
+    displayInline: true
+  - name: status
+    type: select
+    required: true
+    default: active
+    displayInline: true
+    options:
+      - value: active
+        label: Active
+        color: '#3b82f6'
+        category: started
+      - value: cleared
+        label: Cleared
+        color: '#10b981'
+        category: done
+      - value: blocked
+        label: Blocked
+        color: '#ef4444'
+        category: started
+      - value: retired
+        label: Retired
+        color: '#78716c'
+        category: cancelled
+      - value: superseded
+        label: Superseded
+        color: '#64748b'
+        category: cancelled
+  - name: sourceItem
+    type: relationship
+    required: true
+    displayInline: true
+    relationshipTypeKey: timeline-source
+    targetTrackerTypes: '*'
+    multiValue: false
+  - name: relationshipType
+    type: select
+    required: true
+    displayInline: true
+    options:
+      - value: depends-on
+        label: Depends on
+        color: '#ef4444'
+      - value: part-of-launch
+        label: Part of launch
+        color: '#14b8a6'
+      - value: in-collection
+        label: In collection
+        color: '#0d9488'
+      - value: has-item
+        label: Has item
+        color: '#2dd4bf'
+      - value: governs
+        label: Governs
+        color: '#0f766e'
+      - value: contributes-to
+        label: Contributes to
+        color: '#8b5cf6'
+      - value: reviews
+        label: Reviews
+        color: '#38bdf8'
+      - value: evidences
+        label: Evidences
+        color: '#94a3b8'
+      - value: precedes
+        label: Precedes
+        color: '#f97316'
+      - value: enables
+        label: Enables
+        color: '#84cc16'
+      - value: coordinates-with
+        label: Coordinates with
+        color: '#eab308'
+      - value: implements
+        label: Implements
+        color: '#22c55e'
+      - value: related
+        label: Related
+        color: '#f59e0b'
+  - name: targetItem
+    type: relationship
+    required: true
+    displayInline: true
+    relationshipTypeKey: timeline-target
+    targetTrackerTypes: '*'
+    multiValue: false
+  - name: directedness
+    type: select
+    required: true
+    default: directed
+    displayInline: true
+    options:
+      - value: directed
+        label: Directed
+      - value: symmetric
+        label: Symmetric
+  - name: dependencyMode
+    type: select
+    required: false
+    default: finish-to-start
+    displayInline: true
+    options:
+      - value: finish-to-start
+        label: Finish to start
+      - value: start-to-start
+        label: Start to start
+      - value: finish-to-finish
+        label: Finish to finish
+      - value: start-to-finish
+        label: Start to finish
+  - name: hardness
+    type: select
+    required: false
+    default: soft-coordination
+    displayInline: true
+    options:
+      - value: hard-serial
+        label: Hard serial
+      - value: shared-resource
+        label: Shared resource
+      - value: soft-coordination
+        label: Soft coordination
+  - name: leadLagDays
+    type: number
+    required: false
+    default: 0
+    displayInline: true
+    min: -365
+    max: 365
+  - name: clearingCondition
+    type: text
+    required: false
+    displayInline: true
+  - name: owner
+    type: user
+    required: false
+    displayInline: true
+  - name: scopeRole
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: core
+        label: Core
+      - value: supporting
+        label: Supporting
+      - value: acceptance
+        label: Acceptance
+      - value: review
+        label: Review
+      - value: evidence
+        label: Evidence
+      - value: dependency-only
+        label: Dependency only
+  - name: contributionRole
+    type: select
+    required: false
+    default: secondary
+    displayInline: true
+    options:
+      - value: primary
+        label: Primary milestone
+      - value: secondary
+        label: Secondary contribution
+  - name: entryEvidence
+    type: relationship
+    required: false
+    displayInline: true
+    relationshipTypeKey: entry-evidence
+    targetTrackerTypes: '*'
+    multiValue: true
+  - name: exitEvidence
+    type: relationship
+    required: false
+    displayInline: true
+    relationshipTypeKey: exit-evidence
+    targetTrackerTypes: '*'
+    multiValue: true
+  - name: evidenceSources
+    type: relationship
+    required: false
+    displayInline: true
+    relationshipTypeKey: evidences
+    targetTrackerTypes: '*'
+    multiValue: true
+  - name: effectiveRevision
+    type: string
+    required: false
+    displayInline: true
+  - name: sourceRevision
+    type: string
+    required: false
+    displayInline: true
+  - name: tags
+    type: array
+    required: false
+    displayInline: true
+    itemType: string
+inlineTemplate: '{icon} {sourceItem} {relationshipType} {targetItem} {status}'
+primaryCapable: true
+tableView:
+  defaultColumns:
+    - title
+    - status
+    - sourceItem
+    - relationshipType
+    - targetItem
+    - dependencyMode
+    - hardness
+    - owner
+  sortable: true
+  filterable: true
+  exportable: true
+roles:
+  title: title
+  workflowStatus: status
+  assignee: owner
+  tags: tags
+sharing: team
+draftByDefault: false

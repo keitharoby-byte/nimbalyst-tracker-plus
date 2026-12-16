@@ -6,7 +6,7 @@ readable tracker comments with a Gantt-style timeline, a normalized relationship
 graph, critical-path analysis, governance validation, and milestone reports.
 
 This is an independent community extension, not an official Nimbalyst feature.
-Version 0.18.2 is Windows-first and was validated with Nimbalyst 0.72.8. Because
+Version 0.19.0 is Windows-first and was validated with Nimbalyst 0.86.4. Because
 the read adapter uses a private SQLite schema, retest after upgrading Nimbalyst.
 
 The extension keeps its original technical ID so existing installations
@@ -20,6 +20,15 @@ upgrade in place despite the broader Tracker+ name.
   <img src="docs/screenshots/tracker-plus-light.png" width="49%" alt="Tracker+ 0.7 timeline viewer in the Nimbalyst Light theme">
   <img src="docs/screenshots/tracker-plus-midnight-orchid.png" width="49%" alt="Tracker+ 0.7 timeline viewer in a Nimbalyst dark theme">
 </p>
+
+## What's new in 0.19.0
+
+- Timelines can be shared to the Nimbalyst wiki and embedded in wiki pages. See
+  [Put a timeline in the wiki](#put-a-timeline-in-the-wiki).
+- A relationship to an archived item no longer stops a timeline sync or
+  traversal. The edge is left out and reported as `archived-endpoint-skipped`.
+- The tracker schema templates use Nimbalyst's current shared format, with a
+  `category` on every status. They now live in [`schemas/`](schemas).
 
 ## What's new in 0.18.2
 
@@ -305,11 +314,11 @@ and release support, and durable body fallback completed after 0.9.1.
 
 ## Timeline and relationships
 
-The launch relationship model uses four native custom tracker types:
+The launch relationship model uses four native tracker types:
 
 - `launch` identifies a first-class launch root, lifecycle, target window, and
   release outcome.
-- `timeline-item` separates workflow, schedule health, execution constraint,
+- `task` (with the Tracker+ patch) separates workflow, schedule health, execution constraint,
   risk inputs, forecasts, launch scope, and optional pull-request number/URL.
 - `milestone` uses the same independent state dimensions plus milestone target,
   gate, forecast, reporting, and optional pull-request reference fields.
@@ -332,8 +341,14 @@ tracker references link back to the durable native item. Timeline rows can be
 collapsed with **Compact**, while **Fit** automatically resizes the date scale
 when the editor width changes; Day, Week, or Month restores manual scaling.
 In compact mode, **Critical path** toggles a red outline on calculated path
-rows. **Summaries** optionally groups a task beneath its one active primary
-milestone contribution; dependency edges never imply hierarchy.
+rows. **Summaries** (on for new files) nests each item inside the one record that
+contains it: its primary milestone, else its collection, else its launch. The
+container shows a bracket over its own dates and everything inside it, and a box
+encloses its rows. Dependency edges never imply hierarchy.
+
+Active `depends-on` edges appear as elbow arrows from the predecessor to the
+dependent, attached to the bar ends that `dependencyMode` names. Soft
+coordination is dashed. Selecting a row highlights its arrows.
 
 **Filters** opens persistent multi-select controls for Completion (`Active` or
 `Complete`) and Schedule health (`On track`, `At risk`, or `Late`). Values are
@@ -404,10 +419,10 @@ go through Nimbalyst's built-in `tracker_create`, `tracker_update`, and
 Query and traversal watermarks and timeline projection sources include a
 `schemaDiscovery` descriptor for `timeline-item`. If its state is
 `missing-with-live-rows`, Tracker+ continues to return those legacy rows and
-adds the warning code `timeline-item-schema-missing-with-live-rows`. Review the
-bundled schema template before manually registering
-`.nimbalyst/trackers/timeline-item.yaml`; Tracker+ never performs that repair
-automatically.
+adds the warning code `timeline-item-schema-missing-with-live-rows`. The type
+is retired; convert the rows as described in
+[Retiring `timeline-item`](docs/installation.md#retiring-timeline-item). Tracker+
+never performs that repair automatically.
 
 They also include a verified reader-bundle generation with extension, adapter,
 and registry versions plus bounded asset path/hash provenance. Each native
@@ -416,14 +431,33 @@ Python code and JSON assets. If no complete generation becomes available
 during the bounded startup window, Tracker+ returns
 `READER_RESTART_REQUIRED` with actionable diagnostics and no tracker content.
 
+## Put a timeline in the wiki
+
+1. Sync a local `.ntimeline` file, and leave it on the view readers should see
+   first: Timeline, Graph, or Reports.
+2. Share the file to the wiki from Nimbalyst, or ask an agent to add it with
+   `importFileToPages`. It becomes its own page.
+3. To show it inside another page, link to it on a line of its own:
+   `[Release plan](<page link> "width=1000 height=650")`.
+
+A wiki timeline is a published snapshot. Readers can switch views and filter
+without changing the page for anyone else. It does not follow the local file:
+after the next sync, upload the file to the page again. Teammates need Tracker+
+0.19.0 or later to see it.
+
+Sharing sends the whole snapshot to your team, including item titles, owners,
+dates, and risk for everything in the file, even items hidden by a filter. Local file
+paths recorded by the sync are removed.
+
 ## Quick start
 
 1. Confirm **Tracker+** is enabled in Nimbalyst Extensions. New installs
    default the safe renderer contribution to enabled; backend consent remains
    first-use and opt-in. Tracker+ separates its four read/query tools from its
    two projection tools so every tool is registered on supported hosts.
-2. Create `launch`, `milestone`, `timeline-item`, and `timeline-link` tracker
-   records in the native tracker.
+2. [Register the schemas](docs/installation.md#register-the-schemas), then create
+   `launch`, `milestone`, `task`, and `timeline-link` records in the native
+   tracker.
 3. Create a Tracker Timeline from the New File menu, or call
    `native_tracker_sync_timeline` with an `.ntimeline` output path.
 4. Open the timeline file and switch among Timeline, Graph, and Reports.

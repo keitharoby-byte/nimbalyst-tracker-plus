@@ -16,7 +16,11 @@ import type {
 } from './types';
 
 const DAY_MS = 86_400_000;
-const COMPLETE_WORKFLOWS = new Set(['done', 'completed', 'achieved', 'closed', 'shipped', 'implemented']);
+const CANCELLED_WORKFLOWS = new Set(['cancelled', 'retired']);
+// Keep in step with terminalStatuses in reader/registry.json.
+const COMPLETE_WORKFLOWS = new Set([
+  'done', 'completed', 'achieved', 'closed', 'shipped', 'implemented', 'released', ...CANCELLED_WORKFLOWS,
+]);
 const COMPLETION_STATES = new Set<CompletionState>(['active', 'complete']);
 const EXECUTABLE_TYPES = new Set([
   'task',
@@ -77,7 +81,7 @@ export function emptyTimelineDocument(): TimelineDocument {
   return {
     version: 2,
     title: 'Tracker Timeline',
-    view: { mode: 'timeline', zoom: 'week', showUnscheduled: true, compactRows: true, fitToWidth: true, summaryRows: false },
+    view: { mode: 'timeline', zoom: 'week', showUnscheduled: true, compactRows: true, fitToWidth: true, summaryRows: true },
     filters: {
       includeUnscheduled: true,
       completionStates: ['active', 'complete'],
@@ -160,7 +164,7 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       showUnscheduled: view.showUnscheduled !== false,
       compactRows: view.compactRows !== false,
       fitToWidth: view.fitToWidth !== false,
-      summaryRows: view.summaryRows === true,
+      summaryRows: view.summaryRows !== false,
     },
     filters: {
       includeUnscheduled: filters.includeUnscheduled !== false,
@@ -299,73 +303,6 @@ export function activeUnscheduledItems(items: TimelineItem[]): TimelineItem[] {
     && !item.forecastDate);
 }
 
-export function primaryMilestoneParentIds(
-  items: TimelineItem[],
-  relationships: TimelineRelationship[],
-): Map<string, string> {
-  const visibleIds = new Set(items.map((item) => item.id));
-  const milestoneIds = new Set(
-    items.filter((item) => item.primaryType === 'milestone').map((item) => item.id),
-  );
-  const primaryParents = new Map<string, Set<string>>();
-  for (const edge of relationships) {
-    if (
-      edge.state !== 'active'
-      || edge.relationshipType !== 'contributes-to'
-      || !edge.primaryContribution
-      || !visibleIds.has(edge.sourceId)
-      || !milestoneIds.has(edge.targetId)
-    ) continue;
-    const parents = primaryParents.get(edge.sourceId) ?? new Set<string>();
-    parents.add(edge.targetId);
-    primaryParents.set(edge.sourceId, parents);
-  }
-
-  const result = new Map<string, string>();
-  for (const [itemId, parents] of primaryParents) {
-    if (parents.size === 1) result.set(itemId, [...parents][0]!);
-  }
-  return result;
-}
-
-export function orderByPrimaryMilestone(
-  items: TimelineItem[],
-  relationships: TimelineRelationship[],
-): TimelineItem[] {
-  const itemById = new Map(items.map((item) => [item.id, item]));
-  const parentByItem = primaryMilestoneParentIds(items, relationships);
-
-  const childrenByMilestone = new Map<string, TimelineItem[]>();
-  for (const item of items) {
-    const parentId = parentByItem.get(item.id);
-    if (!parentId) continue;
-    const children = childrenByMilestone.get(parentId) ?? [];
-    children.push(item);
-    childrenByMilestone.set(parentId, children);
-  }
-
-  const placedIds = new Set<string>();
-  const result: TimelineItem[] = [];
-  const appendBranch = (item: TimelineItem): void => {
-    if (placedIds.has(item.id)) return;
-    placedIds.add(item.id);
-    result.push(item);
-    if (item.primaryType !== 'milestone') return;
-    for (const child of childrenByMilestone.get(item.id) ?? []) appendBranch(child);
-  };
-
-  const milestones = items.filter((item) => item.primaryType === 'milestone');
-  for (const milestone of milestones) {
-    const parentId = parentByItem.get(milestone.id);
-    if (!parentId || !itemById.has(parentId)) appendBranch(milestone);
-  }
-  // A second milestone pass safely emits any cyclic or otherwise malformed
-  // hierarchy once; validation can report the topology without duplicating rows.
-  for (const milestone of milestones) appendBranch(milestone);
-  for (const item of items) appendBranch(item);
-  return result;
-}
-
 export function itemReference(item: TimelineItem): string {
   return item.issueKey || item.id;
 }
@@ -396,7 +333,7 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
     const blockedItems = relevantItems.filter((item) => item.executionConstraint === 'blocked');
     const waitingItems = relevantItems.filter((item) => item.executionConstraint === 'waiting');
     const progress = derivedMilestoneProgress(deliverables);
-    const scheduleHealth: MilestoneSummary['scheduleHealth'] = isComplete(milestone)
+    const scheduleHealth: MilestoneSummary['scheduleHealth'] = isComplete(milestone) && !CANCELLED_WORKFLOWS.has(String(milestone.workflow ?? '').toLowerCase())
       ? 'achieved'
       : worstScheduleHealth(relevantItems.map((item) => item.scheduleHealth));
     const riskLevel = worstRisk(relevantItems.map((item) => item.riskLevel));

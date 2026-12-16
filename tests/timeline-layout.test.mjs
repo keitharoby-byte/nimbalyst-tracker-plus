@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath } from '../src/timeline/layout.ts';
+
+const item = (id, primaryType = 'task') => ({ id, primaryType, title: id });
+const edge = (sourceId, relationshipType, targetId, extra = {}) => ({
+  id: `${sourceId}-${relationshipType}-${targetId}`, sourceId, targetId, relationshipType, state: 'active', primaryContribution: false, ...extra,
+});
+const primary = (sourceId, targetId, extra) => edge(sourceId, 'contributes-to', targetId, { primaryContribution: true, ...extra });
+
+function assertOrthogonal(points) {
+  for (let index = 1; index < points.length; index += 1) {
+    const [a, b] = [points[index - 1], points[index]];
+    assert.ok((a.x === b.x) !== (a.y === b.y), `segment ${index} is not horizontal or vertical: ${JSON.stringify(points)}`);
+  }
+}
+
+test('explicit containment nests work in milestones, releases, and launches', () => {
+  const items = [item('loose'), item('task'), item('member'), item('owned'), item('release', 'release'), item('milestone', 'milestone'), item('launch', 'launch')];
+  const parents = containmentParentIds(items, [
+    primary('task', 'milestone'),
+    edge('task', 'part-of-launch', 'launch'),
+    edge('milestone', 'in-collection', 'release'),
+    edge('release', 'has-item', 'owned'),
+    edge('release', 'part-of-launch', 'launch'),
+    edge('member', 'part-of-launch', 'launch'),
+    edge('loose', 'depends-on', 'task'),
+    edge('loose', 'related', 'release'),
+  ]);
+  assert.deepEqual(Object.fromEntries(parents), {
+    task: 'milestone', milestone: 'release', owned: 'release', release: 'launch', member: 'launch',
+  });
+  const rows = containedRows(items, parents);
+  assert.deepEqual(rows.map((row) => [row.item.id, row.depth]), [
+    ['launch', 0], ['member', 1], ['release', 1], ['owned', 2], ['milestone', 2], ['task', 3], ['loose', 0],
+  ]);
+  assert.equal(rows[0].lastIndex, 5);
+  assert.equal(rows[0].nestedLevels, 3);
+  assert.equal(rows[0].childCount, 2);
+  assert.deepEqual(rows[5].rails, [false, false, false]);
+  assert.deepEqual(rows[1].rails, [true]);
+});
+
+test('ambiguous, inactive, secondary, and cyclic containment never misplaces or drops a row', () => {
+  const items = [item('two'), item('retired'), item('secondary'), item('m1', 'milestone'), item('m2', 'milestone')];
+  const parents = containmentParentIds(items, [
+    primary('two', 'm1'), primary('two', 'm2'),
+    primary('retired', 'm1', { state: 'retired' }),
+    edge('secondary', 'contributes-to', 'm1'),
+    primary('m1', 'm2'), primary('m2', 'm1'),
+  ]);
+  assert.equal(parents.has('two'), false);
+  assert.equal(parents.has('retired'), false);
+  assert.equal(parents.has('secondary'), false);
+  assert.equal(parents.size, 1);
+  assert.deepEqual(containedRows(items, parents).map((row) => row.item.id).sort(), items.map((entry) => entry.id).sort());
+});
+
+test('children of a filtered container move to the nearest visible ancestor', () => {
+  const parents = new Map([['task', 'milestone'], ['milestone', 'release']]);
+  const rows = containedRows([item('task'), item('release', 'release')], parents);
+  assert.deepEqual(rows.map((row) => [row.item.id, row.depth]), [['release', 0], ['task', 1]]);
+});
+
+test('dependency connectors are orthogonal and attach to the ends the mode names', () => {
+  const bars = [[0, 50], [40, 90], [50, 100], [200, 260]].map(([left, right]) => ({ left, right }));
+  const modes = { 'finish-to-start': ['right', 'left'], 'start-to-start': ['left', 'left'], 'finish-to-finish': ['right', 'right'], 'start-to-finish': ['left', 'right'] };
+  for (const [mode, [exitSide, entrySide]] of Object.entries(modes)) {
+    for (const first of bars) for (const second of bars) for (const [y1, y2] of [[17, 85], [85, 17]]) {
+      const points = dependencyRoute({ ...first, y: y1 }, { ...second, y: y2 }, mode, 34);
+      assertOrthogonal(points);
+      assert.deepEqual(points[0], { x: first[exitSide], y: y1 });
+      assert.deepEqual(points.at(-1), { x: second[entrySide], y: y2 });
+      const approach = Math.sign(points.at(-1).x - points.at(-2).x);
+      assert.equal(approach, entrySide === 'left' ? 1 : -1, `${mode} must enter from outside the bar`);
+    }
+  }
+  assert.deepEqual(
+    dependencyRoute({ left: 0, right: 10, y: 0 }, { left: 100, right: 120, y: 68 }, null, 34),
+    dependencyRoute({ left: 0, right: 10, y: 0 }, { left: 100, right: 120, y: 68 }, 'finish-to-start', 34),
+  );
+});
+
+test('a connector drops clear of a bar between its two rows', () => {
+  const points = dependencyRoute(
+    { left: 0, right: 20, y: 17 }, { left: 200, right: 260, y: 85 }, 'finish-to-start', 34,
+    [{ left: 150, right: 250, y: 51 }],
+  );
+  assert.ok(points[1].x < 150);
+});
+
+test('graph connectors are orthogonal in every direction', () => {
+  const grid = { columnWidth: 250, nodeHeight: 76, rowGap: 69 };
+  const centers = [140, 390, 890].flatMap((x) => [80, 230, 375, 520].map((y) => ({ x, y })));
+  for (const source of centers) for (const target of centers) {
+    if (source !== target) for (const lane of [-12, 0, 12]) assertOrthogonal(graphRoute(source, target, grid, lane));
+  }
+});
+
+test('path helpers emit finite SVG data', () => {
+  const points = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 2 }, { x: 30, y: 2 }];
+  assert.match(roundedPath(points), /^M 0 0 L 6 0 Q 10 0 10 1 /);
+  assert.equal(arrowHead(points, 5), 'M 30 2 L 25 5 L 25 -1 Z');
+});

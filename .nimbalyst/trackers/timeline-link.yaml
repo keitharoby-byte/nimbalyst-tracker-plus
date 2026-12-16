@@ -3,15 +3,11 @@ displayName: Timeline Relationship
 displayNamePlural: Timeline Relationships
 icon: conversion_path
 color: '#14b8a6'
-idPrefix: rel
-idFormat: ulid
-primaryCapable: true
 modes:
   inline: true
   fullDocument: false
-sync:
-  mode: shared
-  scope: project
+idPrefix: rel
+idFormat: ulid
 fields:
   - name: title
     type: string
@@ -41,10 +37,10 @@ fields:
   - name: sourceItem
     type: relationship
     required: true
+    displayInline: true
     relationshipTypeKey: timeline-source
     targetTrackerTypes: '*'
     multiValue: false
-    displayInline: true
   - name: relationshipType
     type: select
     required: true
@@ -92,10 +88,10 @@ fields:
   - name: targetItem
     type: relationship
     required: true
+    displayInline: true
     relationshipTypeKey: timeline-target
     targetTrackerTypes: '*'
     multiValue: false
-    displayInline: true
   - name: directedness
     type: select
     required: true
@@ -108,6 +104,7 @@ fields:
         label: Symmetric
   - name: dependencyMode
     type: select
+    required: false
     default: finish-to-start
     displayInline: true
     options:
@@ -121,6 +118,7 @@ fields:
         label: Start to finish
   - name: hardness
     type: select
+    required: false
     default: soft-coordination
     displayInline: true
     options:
@@ -132,17 +130,23 @@ fields:
         label: Soft coordination
   - name: leadLagDays
     type: number
-    min: -365
-    max: 365
+    required: false
     default: 0
     displayInline: true
+    min: -365
+    max: 365
   - name: clearingCondition
     type: text
+    required: false
+    displayInline: true
   - name: owner
     type: user
+    required: false
     displayInline: true
   - name: scopeRole
     type: select
+    required: false
+    displayInline: true
     options:
       - value: core
         label: Core
@@ -158,7 +162,9 @@ fields:
         label: Dependency only
   - name: contributionRole
     type: select
+    required: false
     default: secondary
+    displayInline: true
     options:
       - value: primary
         label: Primary milestone
@@ -166,32 +172,40 @@ fields:
         label: Secondary contribution
   - name: entryEvidence
     type: relationship
+    required: false
+    displayInline: true
     relationshipTypeKey: entry-evidence
     targetTrackerTypes: '*'
     multiValue: true
   - name: exitEvidence
     type: relationship
+    required: false
+    displayInline: true
     relationshipTypeKey: exit-evidence
     targetTrackerTypes: '*'
     multiValue: true
   - name: evidenceSources
     type: relationship
+    required: false
+    displayInline: true
     relationshipTypeKey: evidences
     targetTrackerTypes: '*'
     multiValue: true
   - name: effectiveRevision
     type: string
+    required: false
+    displayInline: true
   - name: sourceRevision
     type: string
+    required: false
+    displayInline: true
   - name: tags
     type: array
+    required: false
+    displayInline: true
     itemType: string
-roles:
-  title: title
-  workflowStatus: status
-  assignee: owner
-  tags: tags
 inlineTemplate: '{icon} {sourceItem} {relationshipType} {targetItem} {status}'
+primaryCapable: true
 tableView:
   defaultColumns:
     - title
@@ -205,3 +219,10 @@ tableView:
   sortable: true
   filterable: true
   exportable: true
+roles:
+  title: title
+  workflowStatus: status
+  assignee: owner
+  tags: tags
+sharing: team
+draftByDefault: false

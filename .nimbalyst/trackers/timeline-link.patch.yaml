@@ -1,0 +1,27 @@
+# Shared with your team. Saving this file updates it for everyone. Last changed by keith.a.roby.
+
+type: timeline-link
+fields:
+  - name: status
+    options:
+      set:
+        - value: active
+          label: Active
+          color: '#3b82f6'
+          category: started
+        - value: cleared
+          label: Cleared
+          color: '#10b981'
+          category: done
+        - value: blocked
+          label: Blocked
+          color: '#ef4444'
+          category: started
+        - value: retired
+          label: Retired
+          color: '#78716c'
+          category: cancelled
+        - value: superseded
+          label: Superseded
+          color: '#64748b'
+          category: cancelled

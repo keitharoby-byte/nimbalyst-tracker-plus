@@ -3,15 +3,11 @@ displayName: Milestone
 displayNamePlural: Milestones
 icon: flag_circle
 color: '#8b5cf6'
-idPrefix: mil
-idFormat: ulid
-primaryCapable: true
 modes:
   inline: true
   fullDocument: true
-sync:
-  mode: shared
-  scope: project
+idPrefix: mil
+idFormat: ulid
 fields:
   - name: title
     type: string
@@ -45,6 +41,7 @@ fields:
         color: '#10b981'
   - name: startDate
     type: date
+    required: false
     displayInline: true
   - name: targetDate
     type: date
@@ -52,15 +49,18 @@ fields:
     displayInline: true
   - name: forecastDate
     type: date
+    required: false
     displayInline: true
   - name: progress
     type: number
-    min: 0
-    max: 100
+    required: false
     default: 0
     displayInline: true
+    min: 0
+    max: 100
   - name: scheduleHealth
     type: select
+    required: false
     default: on-track
     displayInline: true
     options:
@@ -75,6 +75,7 @@ fields:
         color: '#ef4444'
   - name: executionConstraint
     type: select
+    required: false
     default: clear
     displayInline: true
     options:
@@ -92,16 +93,20 @@ fields:
         color: '#8b5cf6'
   - name: impact
     type: number
+    required: false
+    displayInline: true
     min: 1
     max: 5
-    displayInline: true
   - name: likelihood
     type: number
+    required: false
+    displayInline: true
     min: 1
     max: 5
-    displayInline: true
   - name: riskDurability
     type: select
+    required: false
+    displayInline: true
     options:
       - value: transient
         label: Transient
@@ -113,6 +118,8 @@ fields:
         label: External
   - name: recoverability
     type: select
+    required: false
+    displayInline: true
     options:
       - value: easy
         label: Easy
@@ -122,6 +129,8 @@ fields:
         label: Hard
   - name: evidenceConfidence
     type: select
+    required: false
+    displayInline: true
     options:
       - value: low
         label: Low
@@ -131,6 +140,8 @@ fields:
         label: High
   - name: technicalUncertainty
     type: select
+    required: false
+    displayInline: true
     options:
       - value: low
         label: Low
@@ -142,6 +153,8 @@ fields:
         label: Critical
   - name: capacityPressure
     type: select
+    required: false
+    displayInline: true
     options:
       - value: low
         label: Low
@@ -153,14 +166,20 @@ fields:
         label: Critical
   - name: owner
     type: user
+    required: false
     displayInline: true
   - name: summary
     type: text
     required: true
+    displayInline: true
   - name: gate
     type: string
+    required: false
+    displayInline: true
   - name: walkStage
     type: select
+    required: false
+    displayInline: true
     options:
       - value: local-verifiable
         label: Local verifiable
@@ -170,6 +189,8 @@ fields:
         label: Mixed
   - name: buildState
     type: select
+    required: false
+    displayInline: true
     options:
       - value: not-started
         label: Not started
@@ -179,18 +200,27 @@ fields:
         label: Build complete
   - name: requiredRuntimeAvailable
     type: boolean
+    required: false
+    displayInline: true
   - name: acceptanceCriteria
     type: array
+    required: false
+    displayInline: true
     itemType: string
   - name: pullRequestNumber
     type: number
-    min: 1
+    required: false
     displayInline: true
+    min: 1
   - name: pullRequestUrl
     type: string
+    required: false
+    displayInline: true
   - name: reportCadence
     type: select
+    required: false
     default: on-demand
+    displayInline: true
     options:
       - value: on-demand
         label: On demand
@@ -200,17 +230,13 @@ fields:
         label: Monthly
   - name: sourceRevision
     type: string
+    required: false
+    displayInline: true
   - name: tags
     type: array
+    required: false
+    displayInline: true
     itemType: string
-roles:
-  title: title
-  workflowStatus: status
-  assignee: owner
-  tags: tags
-  startDate: startDate
-  dueDate: targetDate
-  progress: progress
 statusBarLayout:
   - row:
       - field: status
@@ -227,6 +253,7 @@ statusBarLayout:
       - field: progress
         width: 110
 inlineTemplate: '{icon} {title} {status} {scheduleHealth} {executionConstraint} {targetDate}'
+primaryCapable: true
 tableView:
   defaultColumns:
     - title
@@ -241,3 +268,13 @@ tableView:
   sortable: true
   filterable: true
   exportable: true
+roles:
+  title: title
+  workflowStatus: status
+  assignee: owner
+  tags: tags
+  startDate: startDate
+  dueDate: targetDate
+  progress: progress
+sharing: team
+draftByDefault: false

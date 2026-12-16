@@ -1,0 +1,247 @@
+# Patch for Nimbalyst's built-in `milestone` type. Nimbalyst owns the base
+# schema; this adds only the statuses and fields Tracker+ reads. It removes
+# nothing. Apply it with tracker_define_type's `patch` argument.
+type: milestone
+fields:
+  - name: status
+    options:
+      set:
+        - value: in-progress
+          label: In Progress
+          icon: motion_photos_on
+          color: '#3b82f6'
+          category: started
+        - value: in-review
+          label: In Review
+          icon: rate_review
+          color: '#8b5cf6'
+          category: started
+        - value: waiting
+          label: Waiting
+          icon: hourglass_top
+          color: '#f59e0b'
+          category: started
+        - value: achieved
+          label: Achieved
+          icon: flag_circle
+          color: '#10b981'
+          category: done
+  - name: forecastDate
+    set:
+      type: date
+      required: false
+      displayInline: true
+  - name: progress
+    set:
+      type: number
+      required: false
+      default: 0
+      displayInline: true
+      min: 0
+      max: 100
+  - name: scheduleHealth
+    set:
+      type: select
+      required: false
+      default: on-track
+      displayInline: true
+      options:
+        - value: on-track
+          label: On Track
+          color: '#22c55e'
+        - value: at-risk
+          label: At Risk
+          color: '#f59e0b'
+        - value: late
+          label: Late
+          color: '#ef4444'
+  - name: executionConstraint
+    set:
+      type: select
+      required: false
+      default: clear
+      displayInline: true
+      options:
+        - value: clear
+          label: Clear
+          color: '#64748b'
+        - value: waiting
+          label: Waiting
+          color: '#f59e0b'
+        - value: blocked
+          label: Blocked
+          color: '#ef4444'
+        - value: paused
+          label: Paused
+          color: '#8b5cf6'
+  - name: impact
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+      max: 5
+  - name: likelihood
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+      max: 5
+  - name: riskDurability
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: transient
+          label: Transient
+        - value: recurring
+          label: Recurring
+        - value: structural
+          label: Structural
+        - value: external
+          label: External
+  - name: recoverability
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: easy
+          label: Easy
+        - value: moderate
+          label: Moderate
+        - value: hard
+          label: Hard
+  - name: evidenceConfidence
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+  - name: technicalUncertainty
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+        - value: critical
+          label: Critical
+  - name: capacityPressure
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+        - value: critical
+          label: Critical
+  - name: summary
+    set:
+      type: text
+      required: false
+      displayInline: true
+  - name: gate
+    set:
+      type: string
+      required: false
+      displayInline: true
+  - name: walkStage
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: local-verifiable
+          label: Local verifiable
+        - value: production-only
+          label: Production only
+        - value: mixed
+          label: Mixed
+  - name: buildState
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: not-started
+          label: Not started
+        - value: in-build
+          label: In build
+        - value: build-complete
+          label: Build complete
+  - name: requiredRuntimeAvailable
+    set:
+      type: boolean
+      required: false
+      displayInline: true
+  - name: acceptanceCriteria
+    set:
+      type: array
+      required: false
+      displayInline: true
+      itemType: string
+  - name: pullRequestNumber
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+  - name: pullRequestUrl
+    set:
+      type: string
+      required: false
+      displayInline: true
+  - name: reportCadence
+    set:
+      type: select
+      required: false
+      default: on-demand
+      displayInline: true
+      options:
+        - value: on-demand
+          label: On demand
+        - value: weekly
+          label: Weekly
+        - value: monthly
+          label: Monthly
+  - name: sourceRevision
+    set:
+      type: string
+      required: false
+      displayInline: true
+roles:
+  progress: progress
+statusBarLayout:
+  - row:
+      - field: status
+        width: 160
+      - field: scheduleHealth
+        width: 150
+      - field: executionConstraint
+        width: 170
+  - row:
+      - field: targetDate
+        width: 150
+      - field: forecastDate
+        width: 150
+      - field: progress
+        width: 110

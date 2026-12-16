@@ -8,7 +8,6 @@ import {
   itemMatchesFilters,
   launchFilterSelection,
   milestoneSummaries,
-  orderByPrimaryMilestone,
   parseTimelineDocument,
   pullRequestReference,
   deliveryReferences,
@@ -218,38 +217,4 @@ test('native projection relationships survive parsing and hydrate milestone dime
   );
   const milestone = milestoneSummaries(document.snapshot, new Date('2026-07-15T00:00:00Z'))[0];
   assert.deepEqual(milestone.deliverables.map((item) => item.id), ['task-active']);
-
-  const [milestoneItem, activeItem, ...ungrouped] = orderByPrimaryMilestone(
-    [
-      document.snapshot.items.find((item) => item.id === 'plan-reference'),
-      document.snapshot.items.find((item) => item.id === 'task-done'),
-      document.snapshot.items.find((item) => item.id === 'milestone-one'),
-      document.snapshot.items.find((item) => item.id === 'task-active'),
-    ].filter(Boolean),
-    document.snapshot.relationships,
-  );
-  assert.equal(milestoneItem.id, 'milestone-one');
-  assert.equal(activeItem.id, 'task-active');
-  assert.deepEqual(ungrouped.map((item) => item.id), ['plan-reference', 'task-done']);
-
-  const nestedMilestone = {
-    ...document.snapshot.items.find((item) => item.id === 'milestone-one'),
-    id: 'milestone-child',
-    issueKey: 'NIM-14',
-    title: 'Nested milestone',
-  };
-  const nestedOrder = orderByPrimaryMilestone(
-    [...document.snapshot.items, nestedMilestone],
-    [
-      ...document.snapshot.relationships,
-      {
-        ...primaryEdge,
-        id: 'link-nested-milestone',
-        sourceId: 'milestone-child',
-        targetId: 'milestone-one',
-      },
-    ],
-  );
-  assert.equal(nestedOrder.filter((item) => item.id === 'milestone-child').length, 1);
-  assert.ok(nestedOrder.findIndex((item) => item.id === 'milestone-child') > nestedOrder.findIndex((item) => item.id === 'milestone-one'));
 });
