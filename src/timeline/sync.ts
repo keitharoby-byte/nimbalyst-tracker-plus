@@ -38,7 +38,7 @@ const DEFAULT_VIEW = {
   showUnscheduled: true,
   compactRows: true,
   fitToWidth: true,
-  summaryRows: false,
+  summaryRows: true,
 };
 
 function isRecord(value: unknown): value is UnknownRecord {

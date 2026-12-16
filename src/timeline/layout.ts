@@ -1,0 +1,221 @@
+import type { DependencyMode, TimelineItem, TimelineRelationship } from './types';
+
+export interface Point { x: number; y: number }
+
+export interface ContainedRow {
+  item: TimelineItem;
+  /** Zero for a row that nothing contains. */
+  depth: number;
+  childCount: number;
+  /** Index of the last row inside this one; equals its own index for a leaf. */
+  lastIndex: number;
+  /** Levels of containers nested inside this one; zero for a leaf. */
+  nestedLevels: number;
+  /** For each ancestor level, whether the tree line continues below this row. */
+  rails: boolean[];
+}
+
+/**
+ * Containment read from explicit active edges, most specific first. Each entry
+ * returns [childId, parentId]. Dependency and reference edges never appear here.
+ */
+const CONTAINMENT_RULES: Array<(edge: TimelineRelationship) => [string, string] | null> = [
+  (edge) => edge.relationshipType === 'contributes-to' && edge.primaryContribution ? [edge.sourceId, edge.targetId] : null,
+  (edge) => edge.relationshipType === 'in-collection' ? [edge.sourceId, edge.targetId] : null,
+  (edge) => edge.relationshipType === 'has-item' ? [edge.targetId, edge.sourceId] : null,
+  (edge) => edge.relationshipType === 'part-of-launch' ? [edge.sourceId, edge.targetId] : null,
+];
+
+/**
+ * One container per item. A rule that names several containers is ambiguous and
+ * is skipped, so the item falls through to the next, broader rule.
+ */
+export function containmentParentIds(
+  items: TimelineItem[],
+  relationships: TimelineRelationship[],
+): Map<string, string> {
+  const ids = new Set(items.map((item) => item.id));
+  const result = new Map<string, string>();
+  for (const rule of CONTAINMENT_RULES) {
+    const candidates = new Map<string, Set<string>>();
+    for (const edge of relationships) {
+      if (edge.state !== 'active') continue;
+      const pair = rule(edge);
+      if (!pair) continue;
+      const [child, parent] = pair;
+      if (child === parent || !ids.has(child) || !ids.has(parent) || result.has(child)) continue;
+      const parents = candidates.get(child) ?? new Set<string>();
+      parents.add(parent);
+      candidates.set(child, parents);
+    }
+    for (const [child, parents] of candidates) {
+      if (parents.size !== 1) continue;
+      const parent = [...parents][0]!;
+      if (!isWithin(parent, child, result)) result.set(child, parent);
+    }
+  }
+  return result;
+}
+
+/** True when `id` is `ancestorId` or sits anywhere beneath it. */
+function isWithin(id: string, ancestorId: string, parents: Map<string, string>): boolean {
+  let current: string | undefined = id;
+  while (current !== undefined) {
+    if (current === ancestorId) return true;
+    current = parents.get(current);
+  }
+  return false;
+}
+
+/**
+ * Orders the visible items as a containment tree. An item whose container is
+ * filtered out moves up to its nearest visible ancestor.
+ */
+export function containedRows(visible: TimelineItem[], parents: Map<string, string>): ContainedRow[] {
+  const visibleIds = new Set(visible.map((item) => item.id));
+  const children = new Map<string, TimelineItem[]>();
+  const roots: TimelineItem[] = [];
+  for (const item of visible) {
+    let parent = parents.get(item.id);
+    while (parent !== undefined && !visibleIds.has(parent)) parent = parents.get(parent);
+    if (parent === undefined) roots.push(item);
+    else children.set(parent, [...(children.get(parent) ?? []), item]);
+  }
+  const rows: ContainedRow[] = [];
+  const append = (item: TimelineItem, depth: number, rails: boolean[]): ContainedRow => {
+    const contained = children.get(item.id) ?? [];
+    const row: ContainedRow = { item, depth, childCount: contained.length, lastIndex: rows.length, nestedLevels: 0, rails };
+    rows.push(row);
+    contained.forEach((child, index) => {
+      const nested = append(child, depth + 1, [...rails, index < contained.length - 1]);
+      row.nestedLevels = Math.max(row.nestedLevels, nested.nestedLevels + 1);
+    });
+    row.lastIndex = rows.length - 1;
+    return row;
+  };
+  // Containers first, so loose items do not separate the groups.
+  for (const item of roots) if (children.has(item.id)) append(item, 0, []);
+  for (const item of roots) if (!children.has(item.id)) append(item, 0, []);
+  return rows;
+}
+
+/** Horizontal extent of one drawn row, plus its vertical center. */
+export interface RowAnchor { left: number; right: number; y: number }
+
+const STUB = 9;
+
+/**
+ * Elbow connector from a predecessor to its dependent. The dependency mode
+ * picks which end of each bar the connector leaves and enters. `obstacles` are
+ * the bars in the rows between them; the vertical run avoids them if it can.
+ */
+export function dependencyRoute(
+  predecessor: RowAnchor,
+  dependent: RowAnchor,
+  mode: DependencyMode | null | undefined,
+  rowHeight: number,
+  obstacles: RowAnchor[] = [],
+): Point[] {
+  const fromFinish = mode !== 'start-to-start' && mode !== 'start-to-finish';
+  const toStart = mode !== 'finish-to-finish' && mode !== 'start-to-finish';
+  const start = { x: fromFinish ? predecessor.right : predecessor.left, y: predecessor.y };
+  const end = { x: toStart ? dependent.left : dependent.right, y: dependent.y };
+  const exit = start.x + (fromFinish ? STUB : -STUB);
+  const entry = end.x + (toStart ? -STUB : STUB);
+
+  let candidates: number[];
+  if (fromFinish && toStart) candidates = exit <= entry ? [entry, exit, (entry + exit) / 2] : [];
+  else if (!fromFinish && !toStart) candidates = exit >= entry ? [entry, exit, (entry + exit) / 2] : [];
+  else candidates = [fromFinish ? Math.max(exit, entry) : Math.min(exit, entry)];
+
+  if (candidates.length) {
+    const crossings = (x: number) => obstacles.filter((bar) => x > bar.left - 2 && x < bar.right + 2).length;
+    const x = candidates.reduce((best, value) => crossings(value) < crossings(best) ? value : best);
+    return simplify([start, { x, y: start.y }, { x, y: end.y }, end]);
+  }
+  // The bars overlap in time: double back along the row boundary.
+  const channel = end.y + (start.y < end.y ? -rowHeight / 2 : rowHeight / 2);
+  return simplify([
+    start, { x: exit, y: start.y }, { x: exit, y: channel }, { x: entry, y: channel }, { x: entry, y: end.y }, end,
+  ]);
+}
+
+export interface GraphGrid { columnWidth: number; nodeHeight: number; rowGap: number }
+
+/**
+ * Elbow connector between two graph nodes, given their centers. Runs stay in
+ * the gaps between node rows and columns; `lane` separates parallel edges.
+ */
+export function graphRoute(source: Point, target: Point, grid: GraphGrid, lane: number): Point[] {
+  const half = grid.nodeHeight / 2;
+  const gap = half + grid.rowGap / 2 + lane;
+  const down = target.y >= source.y;
+  const sourceX = source.x + lane * 3;
+  const targetX = target.x + lane * 3 + 6;
+  if (source.y === target.y) {
+    const channel = source.y + gap;
+    return simplify([
+      { x: sourceX, y: source.y + half }, { x: sourceX, y: channel }, { x: targetX, y: channel }, { x: targetX, y: target.y + half },
+    ]);
+  }
+  const direction = down ? 1 : -1;
+  const start = { x: sourceX, y: source.y + direction * half };
+  const end = { x: targetX, y: target.y - direction * half };
+  const leave = source.y + direction * gap;
+  if (Math.abs(end.y - start.y) <= grid.rowGap * 1.5) {
+    return simplify([start, { x: sourceX, y: leave }, { x: targetX, y: leave }, end]);
+  }
+  const arrive = target.y - direction * gap;
+  const gutter = target.x + (source.x <= target.x ? -1 : 1) * grid.columnWidth / 2 + lane;
+  return simplify([
+    start, { x: sourceX, y: leave }, { x: gutter, y: leave }, { x: gutter, y: arrive }, { x: targetX, y: arrive }, end,
+  ]);
+}
+
+/** Drops repeated points and points in the middle of a straight run. */
+function simplify(points: Point[]): Point[] {
+  const result: Point[] = [];
+  for (const point of points) {
+    const last = result[result.length - 1];
+    if (last && last.x === point.x && last.y === point.y) continue;
+    const before = result[result.length - 2];
+    if (last && before && ((before.x === last.x && last.x === point.x) || (before.y === last.y && last.y === point.y))) result.pop();
+    result.push(point);
+  }
+  return result;
+}
+
+/** SVG path data with slightly rounded corners. */
+export function roundedPath(points: Point[], radius = 4): string {
+  if (!points.length) return '';
+  const commands = [`M ${points[0]!.x} ${points[0]!.y}`];
+  for (let index = 1; index < points.length; index += 1) {
+    const corner = points[index]!;
+    const next = points[index + 1];
+    if (!next) { commands.push(`L ${corner.x} ${corner.y}`); break; }
+    const previous = points[index - 1]!;
+    const before = towards(corner, previous, radius);
+    const after = towards(corner, next, radius);
+    commands.push(`L ${before.x} ${before.y}`, `Q ${corner.x} ${corner.y} ${after.x} ${after.y}`);
+  }
+  return commands.join(' ');
+}
+
+function towards(from: Point, to: Point, radius: number): Point {
+  const length = Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
+  if (!length) return from;
+  const step = Math.min(radius, length / 2) / length;
+  return { x: from.x + (to.x - from.x) * step, y: from.y + (to.y - from.y) * step };
+}
+
+/** Closed arrowhead at the last point, aligned with the final segment. */
+export function arrowHead(points: Point[], size = 6): string {
+  const tip = points[points.length - 1];
+  const previous = points[points.length - 2];
+  if (!tip || !previous) return '';
+  const dx = Math.sign(tip.x - previous.x);
+  const dy = Math.sign(tip.y - previous.y);
+  const half = size * 0.6;
+  const base = { x: tip.x - dx * size, y: tip.y - dy * size };
+  return `M ${tip.x} ${tip.y} L ${base.x - dy * half} ${base.y + dx * half} L ${base.x + dy * half} ${base.y - dx * half} Z`;
+}

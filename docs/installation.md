@@ -60,15 +60,41 @@ for the complete catalog contract and failure behavior.
 
 The installed extension and `.ntimeline` editor are available across Nimbalyst
 projects. Each call is still scoped to the workspace associated with that AI
-session. Install the supplied `launch`, `timeline-item`, `milestone`, and
-`timeline-link` schemas in each workspace that needs launch, schedule, and
+session. Register the schemas below in each workspace that needs schedule and
 relationship fields.
+
+## Register the schemas
+
+The templates are in [`schemas/`](../schemas), and are packaged in
+`dist/reader/` as `*.schema.yaml`.
+
+| Type | Template | How to register it |
+| --- | --- | --- |
+| `timeline-item` | `timeline-item.yaml` | `tracker_define_type` with `schema` |
+| `timeline-link` | `timeline-link.yaml` | `tracker_define_type` with `schema` |
+| `milestone` | `milestone.patch.yaml` | `tracker_define_type` with `patch` |
+
+`milestone` is a built-in Nimbalyst type, so it takes a patch. The patch only
+adds statuses and fields; it removes nothing.
+
+**In a workspace shared with an organization, registering a type publishes it to
+every member.** Agree on it with your team first. To try a type privately,
+change `sharing: team` to `sharing: personal` before registering it. Use
+`tracker_define_type` rather than copying files into `.nimbalyst/trackers`:
+Nimbalyst rewrites that folder, and saving there updates the whole team.
+
+If you registered these types before 0.19.0, add the missing `category` to each
+status with `tracker_define_type`'s `patch` argument. Without it, Nimbalyst
+treats `achieved` milestones and `cleared` or `retired` relationships as open.
+For `milestone`, apply `milestone.patch.yaml` as is.
+
+Tracker+ also reads a `launch` type if your workspace defines one. No template
+is supplied for it.
 
 ## First timeline
 
-1. Define or copy the `launch`, `timeline-item`, `milestone`, and
-   `timeline-link` schemas into `.nimbalyst/trackers`.
-2. Create native launch, milestone, and timeline records, then create one
+1. [Register the schemas](#register-the-schemas).
+2. Create native milestone and timeline records, plus a launch if you use one, then create one
    `timeline-link` record per source/type/target edge.
 3. Call `native_tracker_sync_timeline` with an output such as
    `Tracker Timeline.ntimeline`.

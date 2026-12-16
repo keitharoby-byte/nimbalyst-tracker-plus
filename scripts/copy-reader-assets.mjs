@@ -19,10 +19,15 @@ for (const entry of await readdir(source, { withFileTypes: true })) {
   await copyFile(path.join(source, entry.name), path.join(destination, entry.name));
 }
 
-await copyFile(
-  path.join(root, '.nimbalyst', 'trackers', 'timeline-item.yaml'),
-  path.join(destination, 'timeline-item.schema.yaml'),
-);
+// Templates come from schemas/, not .nimbalyst/trackers: Nimbalyst rewrites
+// that folder for this workspace, and saving there can update a whole team.
+for (const [template, asset] of [
+  ['timeline-item.yaml', 'timeline-item.schema.yaml'],
+  ['timeline-link.yaml', 'timeline-link.schema.yaml'],
+  ['milestone.patch.yaml', 'milestone.patch.schema.yaml'],
+]) {
+  await copyFile(path.join(root, 'schemas', template), path.join(destination, asset));
+}
 
 const files = {};
 for (const entry of (await readdir(destination, { withFileTypes: true }))

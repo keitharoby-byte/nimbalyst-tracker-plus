@@ -438,6 +438,15 @@ class NativeTrackerReader:
             edge for edge in edges
             if edge["id"] in candidate_link_ids and edge.get("state") == "active"
         ]
+        archived_edges = [
+            edge for edge in candidate_edges
+            if self._archived_endpoint_ids(edge, items_by_id)
+        ]
+        archived_edge_ids = {edge["id"] for edge in archived_edges}
+        candidate_edges = [
+            edge for edge in candidate_edges if edge["id"] not in archived_edge_ids
+        ]
+        candidate_link_ids -= archived_edge_ids
         closure_ids = set(seed_ids)
         for edge in candidate_edges:
             closure_ids.update((edge["sourceId"], edge["targetId"]))
@@ -446,20 +455,13 @@ class NativeTrackerReader:
             finding for finding in normalization_findings
             if candidate_link_ids.intersection(finding.get("relationshipIds", []))
         ]
+        relevant_findings.extend(
+            self._archived_endpoint_finding(edge, items_by_id) for edge in archived_edges
+        )
         missing_endpoint_ids: set[str] = set()
-        tolerated_archived_ids: set[str] = set()
         for edge in candidate_edges:
             for endpoint in (edge["sourceId"], edge["targetId"]):
-                item = items_by_id.get(endpoint)
-                tolerated = bool(
-                    item
-                    and item.get("archived")
-                    and edge.get("relationshipType") == "evidences"
-                    and edge.get("effectiveRevision")
-                )
-                if tolerated:
-                    tolerated_archived_ids.add(endpoint)
-                if item is None or (item.get("archived") and not tolerated):
+                if endpoint not in items_by_id:
                     missing_endpoint_ids.add(endpoint)
                     relevant_findings.append(self._finding(
                         "orphan-endpoint",
@@ -1190,6 +1192,11 @@ class NativeTrackerReader:
             edge for edge in edges
             if edge.get("state") not in {"retired", "unknown"}
         ]
+        archived_edge_ids = {
+            edge["id"] for edge in traversal_edges
+            if self._archived_endpoint_ids(edge, items_by_id)
+        }
+        skipped_archived_edge_ids: set[str] = set()
         edges_by_source: dict[str, list[dict[str, Any]]] = {}
         edges_by_target: dict[str, list[dict[str, Any]]] = {}
         for edge in traversal_edges:
@@ -1262,6 +1269,9 @@ class NativeTrackerReader:
                         if not edge_matches(edge, membership, membership=True):
                             continue
                         next_id = neighbor(edge, node_id, membership["direction"])
+                        if next_id and edge["id"] in archived_edge_ids:
+                            skipped_archived_edge_ids.add(edge["id"])
+                            continue
                         if next_id:
                             selected_edge_ids.add(edge["id"])
                         if next_id and next_id in items_by_id and next_id not in resolved_roots and next_id not in member_ids:
@@ -1285,6 +1295,9 @@ class NativeTrackerReader:
                             continue
                         next_id = neighbor(edge, node_id, expand["direction"])
                         if not next_id:
+                            continue
+                        if edge["id"] in archived_edge_ids:
+                            skipped_archived_edge_ids.add(edge["id"])
                             continue
                         selected_edge_ids.add(edge["id"])
                         if next_id in items_by_id:
@@ -1312,15 +1325,21 @@ class NativeTrackerReader:
         findings = [
             *self._registry_findings(),
             *self._schema_discovery_findings(schema_discovery),
+            *(
+                self._archived_endpoint_finding(edge, items_by_id)
+                for edge in traversal_edges
+                if edge["id"] in skipped_archived_edge_ids
+            ),
         ]
         tolerated_archived_ids: set[str] = set()
         for edge in walked_edges:
             for endpoint in (edge["sourceId"], edge["targetId"]):
                 item = items_by_id.get(endpoint)
-                tolerated = item and item.get("archived") and edge.get("relationshipType") == "evidences" and edge.get("state") == "active" and edge.get("effectiveRevision")
-                if tolerated:
+                if item is not None and item.get("archived"):
+                    # Only retained evidence reaches here; other archived
+                    # endpoints were skipped with a warning during the walk.
                     tolerated_archived_ids.add(endpoint)
-                if item is None or (item.get("archived") and not tolerated):
+                if item is None:
                     raise ReaderError(
                         "UNRESOLVED_EDGE",
                         "A selected traversal relationship has an unavailable endpoint.",
@@ -3174,7 +3193,7 @@ class NativeTrackerReader:
                 (str(item.get("riskLevel", "low")) for item in relevant_items),
                 key=lambda value: risk_order.get(value, 0),
             )
-            health = "achieved" if workflow == "achieved" else schedule_health
+            health = "achieved" if workflow in {"achieved", "done"} else schedule_health
             milestone_findings = [
                 finding
                 for finding in snapshot["validation"]
@@ -4288,6 +4307,47 @@ class NativeTrackerReader:
                         }
                     )
         return edges, findings
+
+    @staticmethod
+    def _archived_endpoint_ids(
+        edge: Mapping[str, Any],
+        items_by_id: Mapping[str, Mapping[str, Any]],
+    ) -> list[str]:
+        """Archived endpoints that take an edge out of a live projection.
+
+        Active evidence pinned to a revision stays valid after its record is
+        archived, so it is retained. An unresolved endpoint is not reported
+        here: that is missing data, and callers still fail closed on it.
+        """
+        if (
+            edge.get("relationshipType") == "evidences"
+            and edge.get("state") == "active"
+            and edge.get("effectiveRevision")
+        ):
+            return []
+        return [
+            endpoint for endpoint in (edge["sourceId"], edge["targetId"])
+            if endpoint in items_by_id and items_by_id[endpoint].get("archived")
+        ]
+
+    def _archived_endpoint_finding(
+        self,
+        edge: Mapping[str, Any],
+        items_by_id: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        # Name only the live side in itemIds: the archived row is not in the
+        # projection, and its identity stays out of the result.
+        archived_ids = self._archived_endpoint_ids(edge, items_by_id)
+        return self._finding(
+            "archived-endpoint-skipped",
+            "warning",
+            f"Relationship {edge.get('issueKey') or edge['id']} points to an archived item and was left out.",
+            item_ids=[
+                endpoint for endpoint in (edge["sourceId"], edge["targetId"])
+                if endpoint not in archived_ids
+            ],
+            relationship_ids=[edge["id"]],
+        )
 
     @staticmethod
     def _relationship_projection_receipt(

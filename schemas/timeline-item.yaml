@@ -1,0 +1,252 @@
+type: timeline-item
+displayName: Timeline Item
+displayNamePlural: Timeline Items
+icon: view_timeline
+color: '#0ea5e9'
+modes:
+  inline: true
+  fullDocument: false
+idPrefix: tli
+idFormat: ulid
+fields:
+  - name: title
+    type: string
+    required: true
+    displayInline: true
+  - name: status
+    type: select
+    required: true
+    default: planned
+    displayInline: true
+    options:
+      - value: planned
+        label: Planned
+        icon: event
+        color: '#64748b'
+        category: unstarted
+      - value: in-progress
+        label: In Progress
+        icon: motion_photos_on
+        color: '#3b82f6'
+        category: started
+      - value: in-review
+        label: In Review
+        icon: rate_review
+        color: '#8b5cf6'
+        category: started
+      - value: waiting
+        label: Waiting
+        icon: hourglass_top
+        color: '#f59e0b'
+        category: started
+      - value: done
+        label: Done
+        icon: task_alt
+        color: '#10b981'
+        category: done
+  - name: startDate
+    type: date
+    required: false
+    displayInline: true
+  - name: dueDate
+    type: date
+    required: false
+    displayInline: true
+  - name: forecastDate
+    type: date
+    required: false
+    displayInline: true
+  - name: progress
+    type: number
+    required: false
+    default: 0
+    displayInline: true
+    min: 0
+    max: 100
+  - name: scheduleHealth
+    type: select
+    required: false
+    default: on-track
+    displayInline: true
+    options:
+      - value: on-track
+        label: On Track
+        color: '#22c55e'
+      - value: at-risk
+        label: At Risk
+        color: '#f59e0b'
+      - value: late
+        label: Late
+        color: '#ef4444'
+  - name: executionConstraint
+    type: select
+    required: false
+    default: clear
+    displayInline: true
+    options:
+      - value: clear
+        label: Clear
+        color: '#64748b'
+      - value: waiting
+        label: Waiting
+        color: '#f59e0b'
+      - value: blocked
+        label: Blocked
+        color: '#ef4444'
+      - value: paused
+        label: Paused
+        color: '#8b5cf6'
+  - name: impact
+    type: number
+    required: false
+    displayInline: true
+    min: 1
+    max: 5
+  - name: likelihood
+    type: number
+    required: false
+    displayInline: true
+    min: 1
+    max: 5
+  - name: riskDurability
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: transient
+        label: Transient
+      - value: recurring
+        label: Recurring
+      - value: structural
+        label: Structural
+      - value: external
+        label: External
+  - name: recoverability
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: easy
+        label: Easy
+      - value: moderate
+        label: Moderate
+      - value: hard
+        label: Hard
+  - name: evidenceConfidence
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: low
+        label: Low
+      - value: medium
+        label: Medium
+      - value: high
+        label: High
+  - name: technicalUncertainty
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: low
+        label: Low
+      - value: medium
+        label: Medium
+      - value: high
+        label: High
+      - value: critical
+        label: Critical
+  - name: capacityPressure
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: low
+        label: Low
+      - value: medium
+        label: Medium
+      - value: high
+        label: High
+      - value: critical
+        label: Critical
+  - name: launchScope
+    type: select
+    required: false
+    default: not-launch-scoped
+    displayInline: true
+    options:
+      - value: not-launch-scoped
+        label: Not launch scoped
+      - value: launch
+        label: Launch scoped
+  - name: priority
+    type: select
+    required: false
+    displayInline: true
+    options:
+      - value: low
+        label: Low
+      - value: medium
+        label: Medium
+      - value: high
+        label: High
+      - value: critical
+        label: Critical
+  - name: owner
+    type: user
+    required: false
+    displayInline: true
+  - name: gate
+    type: string
+    required: false
+    displayInline: true
+  - name: pullRequestNumber
+    type: number
+    required: false
+    displayInline: true
+    min: 1
+  - name: pullRequestUrl
+    type: string
+    required: false
+    displayInline: true
+  - name: sourceRevision
+    type: string
+    required: false
+    displayInline: true
+  - name: summary
+    type: text
+    required: false
+    displayInline: true
+  - name: tags
+    type: array
+    required: false
+    displayInline: true
+    itemType: string
+inlineTemplate: '{icon} {title} {status} {scheduleHealth} {executionConstraint} {startDate} → {dueDate}'
+primaryCapable: true
+tableView:
+  defaultColumns:
+    - title
+    - status
+    - scheduleHealth
+    - executionConstraint
+    - startDate
+    - dueDate
+    - forecastDate
+    - progress
+    - owner
+    - pullRequestNumber
+  sortable: true
+  filterable: true
+  exportable: true
+roles:
+  title: title
+  workflowStatus: status
+  priority: priority
+  assignee: owner
+  tags: tags
+  startDate: startDate
+  dueDate: dueDate
+  progress: progress
+sharing: team
+draftByDefault: false

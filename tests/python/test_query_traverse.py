@@ -1177,6 +1177,59 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertEqual(orphans[0]["itemIds"], ["archived-release"])
         self.assertEqual(result["validation"]["state"], "fail")
 
+    def _insert_archived_decision_fixture(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            for item_id, key, kind, data in (
+                ("arch-launch", "LAUNCH-ARCH", "launch", {"title": "Launch", "launchKey": "ARCH", "status": "draft"}),
+                ("arch-milestone", "MIL-ARCH", "milestone", {"title": "Milestone", "status": "in-progress", "targetDate": "2026-12-31", "tags": ["arch-tag"]}),
+                ("arch-decision", "DEC-ARCH", "decision", {"title": "Superseded decision", "status": "superseded"}),
+                ("arch-beyond", "ITEM-BEYOND", "task", {"title": "Only reachable through the archive", "status": "open"}),
+            ):
+                self._insert(connection, item_id, key, kind, data)
+            self._link(connection, "arch-member", "REL-ARCH-MEMBER", "arch-milestone", "arch-launch", "part-of-launch", scope_role="core")
+            self._link(connection, "arch-edge", "REL-ARCH-EDGE", "arch-milestone", "arch-decision", "related")
+            self._link(connection, "arch-onward", "REL-ARCH-ONWARD", "arch-decision", "arch-beyond", "related")
+            connection.execute("UPDATE tracker_items SET archived = 1 WHERE id = 'arch-decision'")
+            connection.commit()
+
+    def _assert_archived_edge_skipped(self, findings: list[dict[str, object]]) -> None:
+        skipped = [finding for finding in findings if finding["code"] == "archived-endpoint-skipped"]
+        self.assertEqual([finding["relationshipIds"] for finding in skipped], [["arch-edge"]])
+        self.assertEqual(skipped[0]["severity"], "warning")
+        self.assertEqual(skipped[0]["itemIds"], ["arch-milestone"])
+
+    def test_traversal_skips_archived_endpoints_and_keeps_the_source(self) -> None:
+        self._insert_archived_decision_fixture()
+        result = self.reader.traverse_graph({
+            "workspacePath": self.workspace,
+            "roots": ["MIL-ARCH"],
+            "expand": {"relationshipTypes": ["related"], "direction": "both", "maxDepth": 3},
+        })
+        ids = {node["id"] for node in [*result["nodes"], *result["boundaryNodes"]]}
+        self.assertEqual(ids, {"arch-milestone"})
+        self.assertEqual(result["edges"], [])
+        self._assert_archived_edge_skipped(result["validation"]["findings"])
+
+    def test_timeline_selectors_keep_milestones_linked_to_archived_rows(self) -> None:
+        self._insert_archived_decision_fixture()
+        for selection in ({"launch": "ARCH"}, {"selector": {"launchTags": ["arch-tag"]}}):
+            with self.subTest(selection=selection):
+                snapshot = self.reader.timeline_snapshot({"workspacePath": self.workspace, **selection})
+                ids = {item["id"] for item in snapshot["items"]}
+                self.assertIn("arch-milestone", ids)
+                self.assertFalse(ids & {"arch-decision", "arch-beyond"})
+                self.assertNotIn("arch-edge", {edge["id"] for edge in snapshot["relationships"]})
+                self._assert_archived_edge_skipped(snapshot["validation"])
+
+    def test_traversal_still_fails_closed_on_a_missing_endpoint(self) -> None:
+        self._insert_archived_decision_fixture()
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("UPDATE tracker_items SET deleted_at = '2026-07-17T00:00:00Z' WHERE id = 'arch-decision'")
+            connection.commit()
+        with self.assertRaises(ReaderError) as raised:
+            self.reader.timeline_snapshot({"workspacePath": self.workspace, "launch": "ARCH"})
+        self.assertEqual(raised.exception.code, "UNRESOLVED_EDGE")
+
     # --- Issue #35: native collection membership + release containers ---
 
     def _insert_release_collection_fixture(self) -> None:

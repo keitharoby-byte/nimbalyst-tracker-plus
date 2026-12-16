@@ -64,12 +64,14 @@
 .nt-metric { display: flex; align-items: baseline; gap: 5px; padding: 5px 9px; border-radius: 8px; background: var(--nim-bg-tertiary); }
 .nt-metric strong { font-size: 14px; }
 .nt-metric span { color: var(--nim-text-muted); font-size: 10px; }
-.nt-metric.tone-purple { box-shadow: inset 0 -2px var(--nt-purple); }
-.nt-metric.tone-blue { box-shadow: inset 0 -2px var(--nt-info); }
-.nt-metric.tone-amber { box-shadow: inset 0 -2px var(--nt-at-risk); }
-.nt-metric.tone-red { box-shadow: inset 0 -2px var(--nt-late); }
+.nt-metric.tone-purple { --nt-tone: var(--nt-purple); }
+.nt-metric.tone-blue { --nt-tone: var(--nt-info); }
+.nt-metric.tone-amber { --nt-tone: var(--nt-at-risk); }
+.nt-metric.tone-red { --nt-tone: var(--nt-late); }
+.nt-metric:not(.tone-neutral) { background: color-mix(in srgb, var(--nt-tone) 14%, var(--nim-bg)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nt-tone) 60%, transparent), 0 0 10px color-mix(in srgb, var(--nt-tone) 35%, transparent); }
+.nt-metric:not(.tone-neutral) span { color: var(--nim-text); }
 .nt-metric[class*="tone-"] strong { color: var(--nim-text); }
-.nt-warning { margin-left: auto; padding: 3px 7px; color: var(--nim-text); border-left: 3px solid var(--nt-at-risk); border-radius: 4px; background: color-mix(in srgb, var(--nt-at-risk) 12%, var(--nim-bg)); font-size: 11px; }
+.nt-warning { margin-left: auto; padding: 3px 7px; color: var(--nim-text); border-radius: 8px; background: color-mix(in srgb, var(--nt-at-risk) 14%, var(--nim-bg)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nt-at-risk) 60%, transparent), 0 0 10px color-mix(in srgb, var(--nt-at-risk) 35%, transparent); font-size: 11px; }
 .nt-watermark { min-height: 27px; display: flex; align-items: center; gap: 18px; padding: 0 18px; border-bottom: 1px solid var(--nim-border); color: var(--nim-text-muted); background: var(--nim-bg-secondary); font-size: 9px; text-transform: uppercase; letter-spacing: .04em; }
 .nt-watermark strong, .nt-watermark code { color: var(--nim-text-muted); font: inherit; text-transform: none; }
 
@@ -93,7 +95,7 @@
 .nt-state-legend i { width: 10px; height: 5px; border-radius: 2px; }
 .nt-state-legend i.nt-critical-path-key { width: 8px; height: 8px; box-sizing: border-box; border: 2px solid var(--nt-late); background: transparent; }
 .nt-state-legend b { width: 8px; height: 8px; border-radius: 50%; background: var(--nim-text-faint); }
-.nt-timeline-table { display: grid; grid-template-columns: 320px auto; grid-auto-rows: 58px; min-height: min-content; }
+.nt-timeline-table { position: relative; display: grid; grid-template-columns: 320px auto; grid-template-rows: 44px; grid-auto-rows: 58px; min-height: min-content; }
 .nt-timeline-header { position: sticky; top: 34px; z-index: 6; height: 44px; box-sizing: border-box; padding: 13px 14px; color: var(--nim-text-muted); border-bottom: 1px solid var(--nim-border); background: var(--nim-bg-secondary); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 .nt-sticky-label { position: sticky; left: 0; z-index: 5; }
 .nt-timeline-header.nt-sticky-label { z-index: 8; }
@@ -134,13 +136,32 @@
 .nt-timeline-scroll.compact .nt-gantt-label { padding: 2px 6px; font-size: 9px; }
 .nt-timeline-scroll.compact .nt-milestone-marker { top: 10px; width: 13px; height: 13px; border-radius: 2px; }
 .nt-timeline-scroll.compact .nt-forecast-marker { top: 4px; bottom: 4px; }
-.nt-timeline-scroll.show-summary-rows .nt-row-label.nt-summary-row { font-weight: 700; background: color-mix(in srgb, var(--nt-purple) 10%, var(--nim-bg)); }
-.nt-timeline-scroll.show-summary-rows .nt-grid-row.nt-summary-row { background-color: color-mix(in srgb, var(--nt-purple) 7%, transparent); }
-.nt-timeline-scroll.show-summary-rows .nt-row-label.nt-summary-child { padding-left: 27px; }
-.nt-timeline-scroll.show-summary-rows .nt-row-label.nt-summary-child::before { content: ''; width: 8px; height: 12px; margin-right: -4px; border-left: 1px solid var(--nim-border); border-bottom: 1px solid var(--nim-border); }
+.nt-row-label.nt-summary-row { font-weight: 700; background: color-mix(in srgb, var(--nt-purple) 10%, var(--nim-bg)); }
+.nt-row-label.nt-summary-child { background: color-mix(in srgb, var(--nt-purple) 4%, var(--nim-bg)); }
+.nt-row-label.nt-summary-row.nt-summary-child { background: color-mix(in srgb, var(--nt-purple) 7%, var(--nim-bg)); }
+.nt-row-label.nt-summary-row:hover, .nt-row-label.nt-summary-child:hover, .nt-row-label.nt-summary-row.selected, .nt-row-label.nt-summary-child.selected { background: var(--nim-bg-hover); }
+.nt-tree-rail { position: absolute; top: 0; bottom: -1px; width: 10px; box-sizing: border-box; border-left: 1px solid color-mix(in srgb, var(--nt-purple) 55%, var(--nim-border)); pointer-events: none; }
+.nt-tree-rail.last { bottom: 50%; }
+.nt-tree-rail.own::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid color-mix(in srgb, var(--nt-purple) 55%, var(--nim-border)); }
+.nt-tree-rail.own.last::after { top: auto; bottom: 0; }
+.nt-containers, .nt-dependencies { position: absolute; pointer-events: none; overflow: hidden; }
+.nt-container { position: absolute; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--nt-purple) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--nt-purple) 7%, transparent); }
+.nt-rollup { position: absolute; top: 50%; height: 14px; margin-top: -6px; }
+.nt-rollup > span { position: absolute; inset: 0; background: color-mix(in srgb, var(--nt-state-color) 45%, var(--nim-bg-secondary)); clip-path: polygon(0 0, 100% 0, 100% 100%, calc(100% - 7px) 50%, 7px 50%, 0 100%); }
+.nt-rollup i { position: absolute; inset: 0 auto 0 0; background: var(--nt-state-color); }
+.nt-dependencies { z-index: 2; }
+.nt-dependency { --nt-link: var(--nt-neutral); }
+.nt-dependency path { fill: none; stroke: var(--nt-link); stroke-width: 1.5; }
+.nt-dependency path.head { fill: var(--nt-link); stroke: none; }
+.nt-dependency.soft path:not(.head) { stroke-dasharray: 4 3; }
+.nt-dependency.state-cleared { opacity: .5; }
+.nt-dependency.critical { --nt-link: var(--nt-late); }
+.nt-dependency.selected { --nt-link: var(--nim-primary); opacity: 1; }
+.nt-dependency.selected path:not(.head) { stroke-width: 2.25; }
 .nt-timeline-scroll.show-critical-path .nt-row-label.nt-critical-path-item { z-index: 6; background: color-mix(in srgb, var(--nt-late) 9%, var(--nim-bg)); box-shadow: inset 4px 0 var(--nt-late); }
 .nt-timeline-scroll.show-critical-path .nt-grid-row.nt-critical-path-item { z-index: 1; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--nt-late) 78%, transparent); }
-.nt-timeline-scroll.show-critical-path .nt-gantt-bar.nt-critical-path-item { outline: 2px solid var(--nt-late); outline-offset: 2px; }
+.nt-timeline-scroll.show-critical-path .nt-gantt-bar.nt-critical-path-item,
+.nt-timeline-scroll.show-critical-path .nt-rollup.nt-critical-path-item { outline: 2px solid var(--nt-late); outline-offset: 2px; }
 .nt-timeline-scroll.show-critical-path .nt-milestone-marker.nt-critical-path-item { outline: 2px solid var(--nt-late); outline-offset: 3px; box-shadow: 0 0 12px color-mix(in srgb, var(--nt-late) 55%, transparent); }
 .nt-unscheduled { padding: 18px; border-top: 1px solid var(--nim-border); }
 .nt-unscheduled h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
@@ -160,6 +181,7 @@
 .nt-edge { stroke: var(--nt-edge-color); stroke-width: 2.5; fill: none; opacity: .86; }
 .nt-edge.state-cleared { opacity: .25; stroke-dasharray: 5 5; }
 .nt-edge.state-superseded { opacity: .18; stroke-dasharray: 2 7; }
+:where(.nt-shell [class*="edge-"]) { --nt-edge-color: var(--nt-neutral); }
 .edge-depends-on { --nt-edge-color: var(--nt-late); }
 .edge-contributes-to { --nt-edge-color: var(--nt-purple); }
 .edge-reviews { --nt-edge-color: var(--nt-info); }
@@ -167,6 +189,7 @@
 .edge-implements { --nt-edge-color: var(--nt-on-track); }
 .edge-related { --nt-edge-color: var(--nt-at-risk); }
 .nt-legend [class*="edge-"] i { background: var(--nt-edge-color); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nim-text) 18%, transparent); }
+:where(.nt-shell [class*="fill-"]) { fill: var(--nt-neutral); }
 .fill-depends-on { fill: var(--nt-late); }
 .fill-contributes-to { fill: var(--nt-purple); }
 .fill-reviews { fill: var(--nt-info); }

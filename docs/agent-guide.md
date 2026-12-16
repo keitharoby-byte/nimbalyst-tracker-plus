@@ -237,7 +237,7 @@ The watermark includes `schemaDiscovery` for `timeline-item`. State
 `missing-with-live-rows` means the rows remain readable but the current
 workspace has no matching schema registration. Treat the
 `timeline-item-schema-missing-with-live-rows` warning as a migration task:
-review the bundled template and register it manually. The receipt explicitly
+review the bundled template and have the user register it. The receipt explicitly
 sets `repair.automaticMutation` to `false`; agents must not infer permission to
 write tracker schemas.
 
@@ -774,7 +774,12 @@ relationship types, scope roles, executable types, caps, or registry version.
   scope mechanism, so authority cannot be resolved uniquely.
 - `DISPATCH_ROOTS_REQUIRED`: the effective policy requires explicit `rootKeys`
   or compatible `launchKeys`, but neither was supplied.
-- `UNRESOLVED_EDGE`: a selected relationship endpoint is unavailable.
+- `UNRESOLVED_EDGE`: a selected relationship endpoint is missing or deleted. In
+  dispatch queries, an archived endpoint also raises it.
+- `archived-endpoint-skipped`: a traversal or timeline-sync warning. The named
+  relationship points to an archived item, so the edge was left out. The live
+  item stays, but nothing is reached through the archived one. Active
+  `evidences` edges with an `effectiveRevision` are still followed.
 - `registry-override-invalid`: the workspace override was ignored; this is a
   validation finding rather than a replacement for the bundled registry.
 

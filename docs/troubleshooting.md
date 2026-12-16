@@ -28,9 +28,20 @@ descriptor in query/traversal watermarks and timeline projection sources. Its
 repair block is intentionally `manual-preview-required` and
 `automaticMutation: false`. Review the bundled
 `dist/reader/timeline-item.schema.yaml` template against the workspace, then
-register `.nimbalyst/trackers/timeline-item.yaml` explicitly through Nimbalyst
-or a reviewed workspace change. Tracker+ never writes tracker data or schema
-registry files.
+register it as described in
+[Register the schemas](installation.md#register-the-schemas). Tracker+ never
+writes tracker data or schema registry files.
+
+## `archived-endpoint-skipped`
+
+A warning, not a failure. The named relationship points to an archived item, so
+the edge was left out and the live item was kept. Retire the relationship if it
+no longer matters, or restore the archived item if it does.
+
+## A timeline cannot be shared to the wiki
+
+"The owning extension "Tracker+" does not declare a collaborative editor
+binding" means Tracker+ is older than 0.19.0. Update and reload it.
 
 ## `TRACKER_NOT_FOUND`
 

@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useEditorLifecycle } from '@nimbalyst/extension-sdk';
+import { useCollaborativeEditor, useEditorLifecycle } from '@nimbalyst/extension-sdk';
 import type { EditorHostProps } from '@nimbalyst/extension-sdk';
 
+import { observeSharedTimeline, readSharedTimeline, timelineCollabAdapter } from './collab';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath } from './layout';
+import type { ContainedRow, RowAnchor } from './layout';
 import {
   RELATIONSHIP_LABELS,
   activeUnscheduledItems,
@@ -14,9 +17,7 @@ import {
   itemReference,
   trackerReferenceHref,
   milestoneSummaries,
-  orderByPrimaryMilestone,
   parseTimelineDocument,
-  primaryMilestoneParentIds,
   pullRequestReference,
   deliveryReferences,
   relationshipLabel,
@@ -35,6 +36,11 @@ import type {
 } from './types';
 
 const PIXELS_PER_DAY: Record<TimelineZoom, number> = { day: 30, week: 12, month: 5 };
+const MIN_TICK_WIDTH = 58;
+const LABEL_WIDTH = 320;
+const TIMELINE_HEADER_HEIGHT = 44;
+const TREE_INDENT = 16;
+const GRAPH_GRID = { columnWidth: 250, nodeHeight: 76, rowGap: 69 };
 const RELATIONSHIP_TYPES = Object.keys(RELATIONSHIP_LABELS) as RelationshipType[];
 
 export function TrackerTimeline({ host }: EditorHostProps) {
@@ -44,23 +50,58 @@ export function TrackerTimeline({ host }: EditorHostProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [highlightCriticalPath, setHighlightCriticalPath] = useState(false);
 
+  const sharedDoc = host.collaboration?.yDoc;
+  const viewChangedRef = useRef(false);
+  const [sharedError, setSharedError] = useState<string | null>(null);
+
+  const applyDocument = useCallback((value: TimelineDocument) => {
+    documentRef.current = value;
+    setDocument(value);
+    setSelectedId((current) => current && value.snapshot.items.some((item) => item.id === current) ? current : null);
+  }, []);
+
   const { isLoading, error, theme, markDirty } = useEditorLifecycle(host, {
-    applyContent: (value: TimelineDocument) => {
-      documentRef.current = value;
-      setDocument(value);
-      setSelectedId((current) => current && value.snapshot.items.some((item) => item.id === current) ? current : null);
-    },
+    // A shared page is drawn from its Y.Doc, never from the host's file content.
+    applyContent: (value: TimelineDocument) => { if (!sharedDoc) applyDocument(value); },
     getCurrentContent: () => documentRef.current,
     parse: parseTimelineDocument,
     serialize: (value) => JSON.stringify(value, null, 2),
   });
 
+  // Seeds a newly shared page. Drawing is handled below, because this hook only
+  // binds while connected, and offline and revision views must render too.
+  const { status } = useCollaborativeEditor(host, {
+    codec: timelineCollabAdapter,
+    bind: () => ({ destroy: () => {} }),
+  });
+
+  useEffect(() => {
+    if (!sharedDoc) return undefined;
+    viewChangedRef.current = false;
+    const draw = () => {
+      try {
+        const next = parseTimelineDocument(readSharedTimeline(sharedDoc));
+        // Keep the reader's own tab and filters when a new snapshot arrives.
+        const { view, filters } = documentRef.current;
+        applyDocument(viewChangedRef.current ? { ...next, view, filters } : next);
+        setSharedError(null);
+      } catch (cause) {
+        setSharedError(cause instanceof Error ? cause.message : String(cause));
+      }
+    };
+    draw();
+    return observeSharedTimeline(sharedDoc, draw);
+  }, [applyDocument, sharedDoc]);
+
   const updateDocument = useCallback((updater: (current: TimelineDocument) => TimelineDocument) => {
     const next = updater(documentRef.current);
     documentRef.current = next;
     setDocument(next);
-    markDirty();
-  }, [markDirty]);
+    // On a shared page, view changes stay local: writing them would change the
+    // page for everyone, and view-only readers are not allowed to write.
+    if (sharedDoc) viewChangedRef.current = true;
+    else markDirty();
+  }, [markDirty, sharedDoc]);
 
   const setMode = useCallback((mode: TimelineMode) => {
     updateDocument((current) => ({ ...current, view: { ...current.view, mode } }));
@@ -155,8 +196,10 @@ export function TrackerTimeline({ host }: EditorHostProps) {
     }
   }, [document.view.mode, filteredItems, selectedId]);
 
-  if (error) return <div className="nt-error">{error.message}</div>;
-  if (isLoading) return <div className="nt-loading">Loading tracker timeline…</div>;
+  const loadError = sharedDoc ? sharedError : error?.message;
+  if (loadError) return <div className="nt-error">{loadError}</div>;
+  const awaitingShared = sharedDoc && status !== 'connected' && !readSharedTimeline(sharedDoc);
+  if (sharedDoc ? awaitingShared : isLoading) return <div className="nt-loading">Loading tracker timeline…</div>;
 
   const { snapshot } = document;
   const attention = snapshot.items.filter((item) => item.scheduleHealth !== 'on-track').length;
@@ -201,7 +244,7 @@ export function TrackerTimeline({ host }: EditorHostProps) {
               <button className={`nt-compact-button ${document.view.compactRows ? 'active' : ''}`} onClick={toggleCompactRows} aria-pressed={document.view.compactRows} title="Collapse timeline rows">
                 Compact
               </button>
-              <button className={`nt-summary-button ${document.view.summaryRows ? 'active' : ''}`} onClick={toggleSummaryRows} aria-pressed={document.view.summaryRows} title="Group items under their single primary milestone; dependency edges remain separate">
+              <button className={`nt-summary-button ${document.view.summaryRows ? 'active' : ''}`} onClick={toggleSummaryRows} aria-pressed={document.view.summaryRows} title="Nest items inside the milestone, release, or launch that contains them">
                 Summaries
               </button>
               {document.view.compactRows && snapshot.criticalPath.itemIds.length > 0 && (
@@ -236,9 +279,9 @@ export function TrackerTimeline({ host }: EditorHostProps) {
         <Metric label="Items" value={snapshot.items.length} />
         <Metric label="Milestones" value={snapshot.milestones.length} tone="purple" />
         <Metric label="Typed edges" value={snapshot.relationships.length} tone="blue" />
-        <Metric label="At risk / late" value={attention} tone="amber" />
-        <Metric label="Execution blocked" value={blocked} tone="red" />
-        <Metric label="Validation errors" value={errors} tone="red" />
+        <Metric label="At risk / late" value={attention} tone={attention > 0 ? 'amber' : undefined} />
+        <Metric label="Execution blocked" value={blocked} tone={blocked > 0 ? 'red' : undefined} />
+        <Metric label="Validation errors" value={errors} tone={errors > 0 ? 'red' : undefined} />
         <span className="nt-disclosure">Launch <strong>{document.filters.launch || 'all'}</strong></span>
         <span className="nt-disclosure">Members <strong>{launchSelection.memberIds.size}</strong></span>
         <span className="nt-disclosure">Boundary <strong>{launchSelection.boundaryIds.size}</strong></span>
@@ -257,7 +300,7 @@ export function TrackerTimeline({ host }: EditorHostProps) {
       <main className={`nt-main ${selected ? 'has-details' : ''}`}>
         <section className="nt-workspace">
           {snapshot.items.length === 0 ? (
-            <EmptyState />
+            <EmptyState shared={Boolean(sharedDoc)} />
           ) : document.view.mode === 'timeline' ? (
             <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} criticalPathIds={snapshot.criticalPath.itemIds} highlightCriticalPath={highlightCriticalPath} summaryRows={document.view.summaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} onSelect={setSelectedId} selectedId={selectedId} />
           ) : document.view.mode === 'graph' ? (
@@ -330,7 +373,16 @@ function Watermark({ document }: { document: TimelineDocument }) {
   );
 }
 
-function EmptyState() {
+function EmptyState({ shared }: { shared: boolean }) {
+  if (shared) {
+    return (
+      <div className="nt-empty">
+        <div className="nt-empty-icon">◇</div>
+        <h2>No timeline data on this page</h2>
+        <p>Sync a local <code>.ntimeline</code> file, then upload it to this page again.</p>
+      </div>
+    );
+  }
   return (
     <div className="nt-empty">
       <div className="nt-empty-icon">◇</div>
@@ -355,25 +407,26 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
-  const rawScheduled = items.filter((item) => item.startDate || item.dueDate || item.forecastDate);
-  const scheduled = useMemo(
-    () => summaryRows ? orderByPrimaryMilestone(rawScheduled, relationships) : rawScheduled,
-    [rawScheduled, relationships, summaryRows],
-  );
+  const isDated = (item: TimelineItem) => Boolean(item.startDate || item.dueDate || item.forecastDate);
+  const rows = useMemo<ContainedRow[]>(() => {
+    const dated = items.filter(isDated);
+    if (!summaryRows) {
+      return dated.map((item, index) => ({ item, depth: 0, childCount: 0, lastIndex: index, nestedLevels: 0, rails: [] }));
+    }
+    const parents = containmentParentIds(allItems, relationships);
+    // An undated container still gets a row when it holds dated work.
+    const shown = new Set(dated.map((item) => item.id));
+    for (const item of dated) {
+      for (let parent = parents.get(item.id); parent !== undefined; parent = parents.get(parent)) shown.add(parent);
+    }
+    return containedRows(items.filter((item) => shown.has(item.id)), parents);
+  }, [items, allItems, relationships, summaryRows]);
+  const scheduled = useMemo(() => rows.map((row) => row.item), [rows]);
   const undated = items.filter((item) => !item.startDate && !item.dueDate && !item.forecastDate);
   const unscheduled = activeUnscheduledItems(items);
   const excludedUndated = undated.length - unscheduled.length;
   const allItemsById = useMemo(() => new Map(allItems.map((item) => [item.id, item])), [allItems]);
   const criticalIds = useMemo(() => new Set(criticalPathIds), [criticalPathIds]);
-  const primaryParentById = useMemo(
-    () => primaryMilestoneParentIds(rawScheduled, relationships),
-    [rawScheduled, relationships],
-  );
-  const primaryChildCount = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const parentId of primaryParentById.values()) counts.set(parentId, (counts.get(parentId) ?? 0) + 1);
-    return counts;
-  }, [primaryParentById]);
   const range = useMemo(() => deriveTimelineRange(scheduled), [scheduled]);
   useEffect(() => {
     const element = scrollRef.current;
@@ -395,9 +448,28 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
   const effectiveZoom: TimelineZoom = fitToWidth
     ? pxPerDay >= 20 ? 'day' : pxPerDay >= 7 ? 'week' : 'month'
     : zoom;
-  const tickStep = effectiveZoom === 'day' ? 1 : effectiveZoom === 'week' ? 7 : 30;
+  let tickStep = effectiveZoom === 'day' ? 1 : effectiveZoom === 'week' ? 7 : 30;
+  while (tickStep * pxPerDay < MIN_TICK_WIDTH) tickStep *= 2;
   const ticks: number[] = [];
   for (let day = range.start; day <= range.end; day += tickStep) ticks.push(day);
+
+  const rowHeight = compactRows ? 34 : 58;
+  const markerSize = compactRows ? 13 : 17;
+  const geometry = timelineGeometry(rows, range.start, pxPerDay, rowHeight, markerSize);
+  const rowIndexById = new Map(rows.map((row, index) => [row.item.id, index]));
+  const connectors = relationships.flatMap((edge) => {
+    if (edge.relationshipType !== 'depends-on' || edge.state === 'retired' || edge.state === 'superseded') return [];
+    // The source of a depends-on edge is the dependent; its target comes first.
+    const from = rowIndexById.get(edge.targetId);
+    const to = rowIndexById.get(edge.sourceId);
+    if (from === undefined || to === undefined || from === to) return [];
+    const between = geometry.slice(Math.min(from, to) + 1, Math.max(from, to)).map((entry) => entry.anchor);
+    const points = dependencyRoute(geometry[from]!.anchor, geometry[to]!.anchor, edge.dependencyMode, rowHeight, between);
+    const isCriticalEdge = compactRows && highlightCriticalPath && criticalIds.has(edge.sourceId) && criticalIds.has(edge.targetId);
+    const isSelected = selectedId === edge.sourceId || selectedId === edge.targetId;
+    return [{ edge, points, className: `nt-dependency state-${edge.state} ${edge.hardness === 'soft-coordination' ? 'soft' : ''} ${isCriticalEdge ? 'critical' : ''} ${isSelected ? 'selected' : ''}` }];
+  });
+  const overlay = { left: LABEL_WIDTH, top: TIMELINE_HEADER_HEIGHT, width: gridWidth, height: rows.length * rowHeight };
 
   return (
     <div ref={scrollRef} className={`nt-timeline-scroll ${compactRows ? 'compact' : ''} ${fitToWidth ? 'fit-width' : ''} ${compactRows && highlightCriticalPath ? 'show-critical-path' : ''} ${summaryRows ? 'show-summary-rows' : ''}`}>
@@ -405,6 +477,7 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
         <span><i className="health-on-track" />On track</span>
         <span><i className="health-at-risk" />At risk</span>
         <span><i className="health-late" />Late</span>
+        {connectors.length > 0 && <span><svg width="20" height="10" aria-hidden="true" className="nt-dependency"><path d="M 1 2 L 7 2 L 7 7 L 14 7" /><path className="head" d="M 19 7 L 13 4 L 13 10 Z" /></svg>Dependency</span>}
         <span><b />Bar color = schedule health; text = workflow / constraint</span>
         {compactRows && highlightCriticalPath && <span><i className="nt-critical-path-key" />Red outline = highlighted critical path</span>}
       </div>
@@ -413,28 +486,52 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
         <div className="nt-timeline-header nt-time-header" style={{ width: gridWidth }}>
           {ticks.map((day) => <div key={day} className="nt-time-tick" style={{ left: (day - range.start) * pxPerDay }}>{formatTick(dayToIso(day), effectiveZoom)}</div>)}
         </div>
-        {scheduled.map((item) => {
+        <div className="nt-containers" style={overlay} aria-hidden="true">
+          {rows.map((row, index) => {
+            if (!row.childCount) return null;
+            const { groupLeft, groupRight } = geometry[index]!;
+            const pad = 6 + row.nestedLevels * 4;
+            return <div key={row.item.id} className="nt-container" style={{
+              left: groupLeft - pad,
+              width: groupRight - groupLeft + pad * 2,
+              top: index * rowHeight + 2,
+              height: (row.lastIndex - index + 1) * rowHeight - 5 - row.depth * 2,
+            }} />;
+          })}
+        </div>
+        {rows.map((row, index) => {
+          const { item } = row;
+          const { markerLeft, rollupLeft, rollupRight } = geometry[index]!;
           const isCriticalPath = criticalIds.has(item.id);
-          const isSummary = summaryRows && item.primaryType === 'milestone';
-          const isSummaryChild = summaryRows && primaryParentById.has(item.id);
+          const isSummary = row.childCount > 0;
+          const isSummaryChild = row.depth > 0;
           const start = dayNumber(item.startDate) ?? dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? range.start;
           const targetEnd = dayNumber(item.dueDate) ?? start;
           const forecastEnd = dayNumber(item.forecastDate);
           const end = Math.max(targetEnd, forecastEnd ?? targetEnd);
           const left = Math.max(0, (start - range.start) * pxPerDay);
-          const width = Math.max(item.primaryType === 'milestone' ? 14 : pxPerDay, (end - start + 1) * pxPerDay);
+          const width = Math.max(pxPerDay, (end - start + 1) * pxPerDay);
           const forecastLeft = forecastEnd === null ? null : Math.max(0, (forecastEnd - range.start) * pxPerDay);
           return (
             <React.Fragment key={item.id}>
-              <button className={`nt-row-label nt-sticky-label ${selectedId === item.id ? 'selected' : ''} ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''} ${item.boundary ? 'nt-boundary' : ''}`} onClick={() => onSelect(item.id)}>
+              <button className={`nt-row-label nt-sticky-label ${selectedId === item.id ? 'selected' : ''} ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''} ${item.boundary ? 'nt-boundary' : ''}`} style={isSummaryChild ? { paddingLeft: 14 + row.depth * TREE_INDENT } : undefined} onClick={() => onSelect(item.id)}>
+                {row.rails.map((continues, level) => {
+                  const isOwn = level === row.depth - 1;
+                  return (continues || isOwn) && <i key={level} className={`nt-tree-rail ${isOwn ? 'own' : ''} ${continues ? '' : 'last'}`} style={{ left: 14 + level * TREE_INDENT }} />;
+                })}
                 <span className={`nt-type-dot workflow-${slug(item.workflow)}`} />
-                <span className="nt-row-copy"><strong>{item.title}</strong><small>{itemReference(item)} · {item.workflow || 'unset'} / {item.executionConstraint}{isSummary ? ` · ${primaryChildCount.get(item.id) ?? 0} primary items` : ''}</small></span>
+                <span className="nt-row-copy"><strong>{item.title}</strong><small>{itemReference(item)} · {item.workflow || 'unset'} / {item.executionConstraint}{isSummary ? ` · contains ${row.childCount}` : ''}</small></span>
                 {item.isCritical && <span className="nt-critical-badge">critical path</span>}
               </button>
               <div className={`nt-grid-row ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''}`} style={{ width: gridWidth, '--nt-day-width': `${pxPerDay}px` } as React.CSSProperties} onClick={() => onSelect(item.id)}>
-                {item.primaryType === 'milestone' ? (
-                  <div className={`nt-milestone-marker health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left }} title={`${item.title} · ${item.dueDate ?? item.startDate}`} />
-                ) : (
+                {isSummary && (
+                  <div className={`nt-rollup health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: rollupLeft, width: rollupRight - rollupLeft }} title={`${item.title}: contains ${row.childCount} item${row.childCount === 1 ? '' : 's'}${item.progress == null ? '' : `, ${Math.round(item.progress)}% complete`}`}>
+                    <span><i style={{ width: `${item.progress ?? 0}%` }} /></span>
+                  </div>
+                )}
+                {item.primaryType === 'milestone' ? isDated(item) && (
+                  <div className={`nt-milestone-marker health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: markerLeft }} title={`${item.title} · ${item.dueDate ?? item.forecastDate ?? item.startDate}`} />
+                ) : !isSummary && (
                   <div className={`nt-gantt-bar health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left, width }} title={`${item.title}: ${item.startDate ?? '…'} → ${item.dueDate ?? '…'}; forecast ${item.forecastDate ?? 'unset'}`}>
                     <span className="nt-gantt-progress" style={{ width: `${item.progress ?? 0}%` }} />
                     <span className="nt-gantt-label">{item.progress == null ? '' : `${Math.round(item.progress)}%`}</span>
@@ -445,6 +542,14 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
             </React.Fragment>
           );
         })}
+        <svg className="nt-dependencies" style={overlay} width={overlay.width} height={overlay.height} aria-hidden="true">
+          {connectors.map(({ edge, points, className }) => (
+            <g key={edge.id} className={className}>
+              <path d={roundedPath(points)} />
+              <path className="head" d={arrowHead(points)} />
+            </g>
+          ))}
+        </svg>
       </div>
       {unscheduled.length > 0 && (
         <div className="nt-unscheduled">
@@ -455,6 +560,53 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
       )}
     </div>
   );
+}
+
+interface RowGeometry {
+  anchor: RowAnchor;
+  markerLeft: number;
+  /** Own dates plus everything contained, in pixels. */
+  rollupLeft: number;
+  rollupRight: number;
+  /** The roll-up plus any marker that overhangs it. */
+  groupLeft: number;
+  groupRight: number;
+}
+
+function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, rowHeight: number, markerSize: number): RowGeometry[] {
+  const result: RowGeometry[] = new Array(rows.length);
+  // Contained rows follow their container, so a reverse pass sees them first.
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item, childCount, lastIndex } = rows[index]!;
+    const days = [item.startDate, item.dueDate, item.forecastDate].map(dayNumber).filter((day): day is number => day !== null);
+    const isMilestone = item.primaryType === 'milestone';
+    const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
+    const center = (markerDay - rangeStart + 0.5) * pxPerDay;
+    const markerLeft = center - markerSize / 2;
+    const reach = markerSize * 0.75 + 2;
+    const y = index * rowHeight + rowHeight / 2;
+    const barLeft = days.length ? (Math.min(...days) - rangeStart) * pxPerDay : Infinity;
+    const barRight = days.length ? (Math.max(...days) - rangeStart + 1) * pxPerDay : -Infinity;
+    if (!childCount) {
+      const left = isMilestone ? center - reach : barLeft;
+      const right = isMilestone ? center + reach : barRight;
+      result[index] = { anchor: { left, right, y }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
+      continue;
+    }
+    const contained = result.slice(index + 1, lastIndex + 1);
+    const rollupLeft = Math.min(barLeft, ...contained.map((entry) => entry.rollupLeft));
+    const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
+    const hasMarker = isMilestone && days.length > 0;
+    result[index] = {
+      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight, y },
+      markerLeft,
+      rollupLeft,
+      rollupRight,
+      groupLeft: Math.min(rollupLeft, hasMarker ? center - reach : rollupLeft, ...contained.map((entry) => entry.groupLeft)),
+      groupRight: Math.max(rollupRight, hasMarker ? center + reach : rollupRight, ...contained.map((entry) => entry.groupRight)),
+    };
+  }
+  return result;
 }
 
 function verifiedMilestoneWindow(
@@ -505,10 +657,9 @@ function GraphView({ items, relationships, selectedId, onSelect }: {
       <div className="nt-graph-note">Node border = schedule health · node dot = workflow · edge color = relationship type</div>
       <svg className="nt-graph" width={width} height={height} role="img" aria-label="Tracker relationship graph">
         <defs>{RELATIONSHIP_TYPES.map((type) => <marker key={type} id={`arrow-${type}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" className={`fill-${type}`} /></marker>)}</defs>
-        {edges.map((edge) => {
-          const source = positions.get(edge.sourceId)!;
-          const target = positions.get(edge.targetId)!;
-          return <line key={edge.id} x1={source.x} y1={source.y} x2={target.x} y2={target.y} className={`nt-edge edge-${edge.relationshipType} state-${edge.state}`} markerEnd={edge.directed ? `url(#arrow-${edge.relationshipType})` : undefined} />;
+        {edges.map((edge, index) => {
+          const points = graphRoute(positions.get(edge.sourceId)!, positions.get(edge.targetId)!, GRAPH_GRID, (index % 7 - 3) * 4);
+          return <path key={edge.id} d={roundedPath(points, 6)} className={`nt-edge edge-${edge.relationshipType} state-${edge.state}`} markerEnd={edge.directed ? `url(#arrow-${edge.relationshipType})` : undefined} />;
         })}
         {visible.map((item) => {
           const position = positions.get(item.id)!;

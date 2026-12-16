@@ -2,9 +2,9 @@
 
 ## Validated release
 
-- Validation date: 2026-09-13
-- Nimbalyst: 0.72.8 packaged build
-- Extension: Tracker+ 0.18.2
+- Validation date: 2026-12-15
+- Nimbalyst: 0.86.4 packaged build
+- Extension: Tracker+ 0.19.0
 - Extension API: 1.0.0
 - Extension SDK: 0.3.0
 - Platform: Windows
