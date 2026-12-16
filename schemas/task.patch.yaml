@@ -1,0 +1,181 @@
+# Patch for Nimbalyst's built-in `task` type. Adds the optional schedule, risk,
+# and delivery fields Tracker+ reads, replacing the retired `timeline-item` type.
+# It removes nothing. Apply it with tracker_define_type's `patch` argument. The
+# same fields can be added to `bug`, `plan`, or `feature` by changing `type`.
+type: task
+fields:
+  - name: startDate
+    set:
+      type: date
+      required: false
+      displayInline: true
+  - name: dueDate
+    set:
+      type: date
+      required: false
+      displayInline: true
+  - name: forecastDate
+    set:
+      type: date
+      required: false
+      displayInline: true
+  - name: progress
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 0
+      max: 100
+  - name: scheduleHealth
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: on-track
+          label: On Track
+          color: '#22c55e'
+        - value: at-risk
+          label: At Risk
+          color: '#f59e0b'
+        - value: late
+          label: Late
+          color: '#ef4444'
+  - name: executionConstraint
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: clear
+          label: Clear
+          color: '#64748b'
+        - value: waiting
+          label: Waiting
+          color: '#f59e0b'
+        - value: blocked
+          label: Blocked
+          color: '#ef4444'
+        - value: paused
+          label: Paused
+          color: '#8b5cf6'
+  - name: impact
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+      max: 5
+  - name: likelihood
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+      max: 5
+  - name: riskDurability
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: transient
+          label: Transient
+        - value: recurring
+          label: Recurring
+        - value: structural
+          label: Structural
+        - value: external
+          label: External
+  - name: recoverability
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: easy
+          label: Easy
+        - value: moderate
+          label: Moderate
+        - value: hard
+          label: Hard
+  - name: evidenceConfidence
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+  - name: technicalUncertainty
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+        - value: critical
+          label: Critical
+  - name: capacityPressure
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: low
+          label: Low
+        - value: medium
+          label: Medium
+        - value: high
+          label: High
+        - value: critical
+          label: Critical
+  - name: launchScope
+    set:
+      type: select
+      required: false
+      displayInline: true
+      options:
+        - value: not-launch-scoped
+          label: Not launch scoped
+        - value: launch
+          label: Launch scoped
+  - name: gate
+    set:
+      type: string
+      required: false
+      displayInline: true
+  - name: pullRequestNumber
+    set:
+      type: number
+      required: false
+      displayInline: true
+      min: 1
+  - name: pullRequestUrl
+    set:
+      type: string
+      required: false
+      displayInline: true
+  - name: sourceRevision
+    set:
+      type: string
+      required: false
+      displayInline: true
+  - name: summary
+    set:
+      type: text
+      required: false
+      displayInline: true
+roles:
+  startDate: startDate
+  dueDate: dueDate
+  progress: progress

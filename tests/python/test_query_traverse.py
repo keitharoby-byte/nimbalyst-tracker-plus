@@ -1507,7 +1507,7 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertFalse(discovery["repair"]["automaticMutation"])
         self.assertEqual(
             discovery["repair"]["targetRelativePath"],
-            ".nimbalyst/trackers/timeline-item.yaml",
+            ".nimbalyst/trackers/task.patch.yaml",
         )
 
         traversal = self.reader.traverse_graph({

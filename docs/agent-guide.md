@@ -237,7 +237,8 @@ The watermark includes `schemaDiscovery` for `timeline-item`. State
 `missing-with-live-rows` means the rows remain readable but the current
 workspace has no matching schema registration. Treat the
 `timeline-item-schema-missing-with-live-rows` warning as a migration task:
-review the bundled template and have the user register it. The receipt explicitly
+`timeline-item` is retired, so propose converting the rows to tasks as described
+in [Retiring `timeline-item`](installation.md#retiring-timeline-item). The receipt explicitly
 sets `repair.automaticMutation` to `false`; agents must not infer permission to
 write tracker schemas.
 
@@ -932,8 +933,8 @@ Example metadata and PR update:
 }
 ```
 
-Only schema-defined fields can be updated. The supplied `timeline-item` and
-`milestone` schemas define `pullRequestNumber` and `pullRequestUrl`. A number is
+Only schema-defined fields can be updated. The supplied `task` and
+`milestone` patches define `pullRequestNumber` and `pullRequestUrl`. A number is
 still displayed when no URL exists. Imported items tagged as pull requests can
 also derive both values from a native `github://owner/repository#number`
 origin URN.

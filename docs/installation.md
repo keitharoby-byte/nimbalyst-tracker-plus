@@ -22,6 +22,21 @@ columns, and a read-only connection without printing tracker content.
 7. During iteration use `extension_reload`, then check `extension_get_status`
    and the main-process extension logs.
 
+## Install a permanent copy
+
+For everyday use, install a release folder instead of this checkout. Builds here
+then cannot change or break the copy Nimbalyst is running, and it survives
+restarts.
+
+1. Run `npm run stage:release`. It builds, verifies, and copies the extension to
+   `%LOCALAPPDATA%\Nimbalyst-Tracker-Plus\releases\<version>-<hash>\`.
+2. Run `extension_install` with the folder path it prints.
+
+Each build gets its own folder, so you can update while Nimbalyst is running. To
+roll back, install an earlier folder. Delete old folders once nothing uses them.
+
+## Backend modules
+
 Tracker+ deliberately packages two backend modules. The read/query module
 registers comment orientation, predicate/saved queries, and bounded traversal
 (four tools). The projection module registers timeline sync and milestone
@@ -70,12 +85,27 @@ The templates are in [`schemas/`](../schemas), and are packaged in
 
 | Type | Template | How to register it |
 | --- | --- | --- |
-| `timeline-item` | `timeline-item.yaml` | `tracker_define_type` with `schema` |
 | `timeline-link` | `timeline-link.yaml` | `tracker_define_type` with `schema` |
 | `milestone` | `milestone.patch.yaml` | `tracker_define_type` with `patch` |
+| `task` | `task.patch.yaml` | `tracker_define_type` with `patch` |
 
-`milestone` is a built-in Nimbalyst type, so it takes a patch. The patch only
-adds statuses and fields; it removes nothing.
+`milestone` and `task` are built-in Nimbalyst types, so they take patches. The
+patches only add; they remove nothing. The task patch adds optional schedule,
+risk, and delivery fields. Change its `type` to add them to `bug` or `plan` too.
+
+### Retiring `timeline-item`
+
+`timeline-item` was Tracker+'s own work type, from before it could use
+Nimbalyst's built-in types. Use normal tasks, bugs, and plans instead. Existing
+rows still appear in timelines. To convert them:
+
+1. Register the task patch.
+2. Change each row with `tracker_update`: `primaryType: task`,
+   `typeTags: [task]`. Tasks have no `planned` or `waiting` status, so use
+   `to-do` or `in-progress`. `executionConstraint` still records waiting.
+3. Delete the empty type with `tracker_delete_type`.
+
+Row IDs do not change, so `timeline-link` relationships keep working.
 
 **In a workspace shared with an organization, registering a type publishes it to
 every member.** Agree on it with your team first. To try a type privately,

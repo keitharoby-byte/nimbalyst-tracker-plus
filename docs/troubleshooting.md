@@ -26,10 +26,9 @@ discovery can omit the type even though direct reads still succeed.
 Tracker+ preserves and counts the rows and returns a `schemaDiscovery`
 descriptor in query/traversal watermarks and timeline projection sources. Its
 repair block is intentionally `manual-preview-required` and
-`automaticMutation: false`. Review the bundled
-`dist/reader/timeline-item.schema.yaml` template against the workspace, then
-register it as described in
-[Register the schemas](installation.md#register-the-schemas). Tracker+ never
+`automaticMutation: false`. The type is
+retired, so convert the rows as described in
+[Retiring `timeline-item`](installation.md#retiring-timeline-item). Tracker+ never
 writes tracker data or schema registry files.
 
 ## `archived-endpoint-skipped`

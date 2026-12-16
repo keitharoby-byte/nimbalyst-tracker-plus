@@ -18,7 +18,7 @@ const required = [
   'dist/reader/registry.json',
   'dist/reader/saved-queries.json',
   'dist/reader/bundle-manifest.json',
-  'dist/reader/timeline-item.schema.yaml',
+  'dist/reader/task.patch.schema.yaml',
   'dist/reader/timeline-link.schema.yaml',
   'dist/reader/milestone.patch.schema.yaml',
 ];

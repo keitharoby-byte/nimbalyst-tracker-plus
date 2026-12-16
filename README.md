@@ -314,11 +314,11 @@ and release support, and durable body fallback completed after 0.9.1.
 
 ## Timeline and relationships
 
-The launch relationship model uses four native custom tracker types:
+The launch relationship model uses four native tracker types:
 
 - `launch` identifies a first-class launch root, lifecycle, target window, and
   release outcome.
-- `timeline-item` separates workflow, schedule health, execution constraint,
+- `task` (with the Tracker+ patch) separates workflow, schedule health, execution constraint,
   risk inputs, forecasts, launch scope, and optional pull-request number/URL.
 - `milestone` uses the same independent state dimensions plus milestone target,
   gate, forecast, reporting, and optional pull-request reference fields.
@@ -419,9 +419,9 @@ go through Nimbalyst's built-in `tracker_create`, `tracker_update`, and
 Query and traversal watermarks and timeline projection sources include a
 `schemaDiscovery` descriptor for `timeline-item`. If its state is
 `missing-with-live-rows`, Tracker+ continues to return those legacy rows and
-adds the warning code `timeline-item-schema-missing-with-live-rows`. Review the
-bundled template before registering it as described in
-[Register the schemas](docs/installation.md#register-the-schemas); Tracker+
+adds the warning code `timeline-item-schema-missing-with-live-rows`. The type
+is retired; convert the rows as described in
+[Retiring `timeline-item`](docs/installation.md#retiring-timeline-item). Tracker+
 never performs that repair automatically.
 
 They also include a verified reader-bundle generation with extension, adapter,
@@ -455,8 +455,9 @@ paths recorded by the sync are removed.
    default the safe renderer contribution to enabled; backend consent remains
    first-use and opt-in. Tracker+ separates its four read/query tools from its
    two projection tools so every tool is registered on supported hosts.
-2. Create `launch`, `milestone`, `timeline-item`, and `timeline-link` tracker
-   records in the native tracker.
+2. [Register the schemas](docs/installation.md#register-the-schemas), then create
+   `launch`, `milestone`, `task`, and `timeline-link` records in the native
+   tracker.
 3. Create a Tracker Timeline from the New File menu, or call
    `native_tracker_sync_timeline` with an `.ntimeline` output path.
 4. Open the timeline file and switch among Timeline, Graph, and Reports.

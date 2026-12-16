@@ -21,6 +21,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build && node scripts/clean-backend-assets.mjs && vite build --config vite.backend.config.ts && node scripts/copy-reader-assets.mjs",
+    "stage:release": "npm run build && node scripts/stage-release.mjs",
     "typecheck": "tsc --noEmit",
     "test:python": "python -m unittest discover -s tests/python -v",
     "test": "npm run typecheck && node --test tests/backend-registration.test.mjs tests/backend-sync.test.mjs tests/python-bridge.test.mjs tests/reader-bundle.test.mjs tests/timeline-model.test.mjs tests/timeline-layout.test.mjs tests/theme-contrast.test.mjs tests/timeline-collab.test.mjs tests/tracker-schemas.test.mjs && npm run test:python",

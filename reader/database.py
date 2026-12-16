@@ -5210,12 +5210,12 @@ class NativeTrackerReader:
             discovery["repair"] = {
                 "mode": "manual-preview-required",
                 "automaticMutation": False,
-                "templateId": "tracker-plus/timeline-item-v2",
-                "targetRelativePath": ".nimbalyst/trackers/timeline-item.yaml",
+                "templateId": "tracker-plus/task-patch-v1",
+                "targetRelativePath": ".nimbalyst/trackers/task.patch.yaml",
                 "instruction": (
-                    "Review the bundled Tracker+ timeline-item schema template, "
-                    "then register it explicitly through Nimbalyst or a reviewed "
-                    "workspace change."
+                    "timeline-item is retired. Register the bundled task patch, "
+                    "then change each row's type to task with tracker_update. IDs "
+                    "stay the same, so timeline-link relationships keep working."
                 ),
             }
         return discovery
@@ -5269,9 +5269,9 @@ class NativeTrackerReader:
                 (
                     f"The workspace has {live_row_count} live legacy timeline-item "
                     f"{noun}, but no timeline-item schema is registered in "
-                    ".nimbalyst/trackers. Tracker+ preserved the rows. Review the "
-                    "bundled schema template before registering it manually; "
-                    "Tracker+ will not mutate tracker data or schema files."
+                    ".nimbalyst/trackers. Tracker+ preserved the rows. The type is "
+                    "retired: convert them to tasks. Tracker+ will not mutate "
+                    "tracker data or schema files."
                 ),
             )
         ]

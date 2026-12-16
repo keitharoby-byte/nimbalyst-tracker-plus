@@ -8,7 +8,7 @@ const CATEGORIES = new Set(['backlog', 'unstarted', 'started', 'done', 'cancelle
 const schema = async (name) => load(await readFile(new URL(`../schemas/${name}`, import.meta.url), 'utf8'));
 const categories = (options) => Object.fromEntries(options.map(({ value, category }) => [value, category]));
 
-for (const name of ['timeline-item.yaml', 'timeline-link.yaml']) {
+for (const name of ['timeline-link.yaml']) {
   test(`${name} uses the current shared-schema format`, async () => {
     const model = await schema(name);
     assert.equal(model.sync, undefined, 'sync is the legacy sharing format');
@@ -24,6 +24,17 @@ test('timeline-link closes cleared, retired, and superseded relationships', asyn
   assert.deepEqual(categories(status.options), {
     active: 'started', blocked: 'started', cleared: 'done', retired: 'cancelled', superseded: 'cancelled',
   });
+});
+
+test('task is an additive patch that leaves ordinary tasks unchanged', async () => {
+  const patch = await schema('task.patch.yaml');
+  assert.equal(patch.type, 'task');
+  for (const field of patch.fields) {
+    assert.ok(!field.remove && !field.options, `${field.name} must not change built-in options`);
+    assert.ok(field.set.type, `${field.name} needs a type`);
+    assert.equal(field.set.required, false);
+    assert.equal(field.set.default, undefined, `${field.name} must not fill in values on ordinary tasks`);
+  }
 });
 
 test('milestone is an additive patch for the built-in type', async () => {

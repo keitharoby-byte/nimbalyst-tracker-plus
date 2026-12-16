@@ -13,6 +13,8 @@ await mkdir(path.dirname(destination), { recursive: true });
 await mkdir(destination, { recursive: true });
 await rm(path.join(destination, '__pycache__'), { recursive: true, force: true });
 await rm(path.join(destination, 'bundle-manifest.json'), { force: true });
+// Retired template; a stale copy must not be packaged.
+await rm(path.join(destination, 'timeline-item.schema.yaml'), { force: true });
 
 for (const entry of await readdir(source, { withFileTypes: true })) {
   if (!entry.isFile() || entry.name.endsWith('.pyc')) continue;
@@ -22,8 +24,8 @@ for (const entry of await readdir(source, { withFileTypes: true })) {
 // Templates come from schemas/, not .nimbalyst/trackers: Nimbalyst rewrites
 // that folder for this workspace, and saving there can update a whole team.
 for (const [template, asset] of [
-  ['timeline-item.yaml', 'timeline-item.schema.yaml'],
   ['timeline-link.yaml', 'timeline-link.schema.yaml'],
+  ['task.patch.yaml', 'task.patch.schema.yaml'],
   ['milestone.patch.yaml', 'milestone.patch.schema.yaml'],
 ]) {
   await copyFile(path.join(root, 'schemas', template), path.join(destination, asset));
