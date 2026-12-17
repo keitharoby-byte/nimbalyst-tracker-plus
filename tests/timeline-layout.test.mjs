@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath } from '../src/timeline/layout.ts';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath, visibleContainedRows } from '../src/timeline/layout.ts';
 
 const item = (id, primaryType = 'task') => ({ id, primaryType, title: id });
 const edge = (sourceId, relationshipType, targetId, extra = {}) => ({
@@ -61,6 +61,23 @@ test('children of a filtered container move to the nearest visible ancestor', ()
   const parents = new Map([['task', 'milestone'], ['milestone', 'release']]);
   const rows = containedRows([item('task'), item('release', 'release')], parents);
   assert.deepEqual(rows.map((row) => [row.item.id, row.depth]), [['release', 0], ['task', 1]]);
+});
+
+test('collapsed roll-ups hide their descendants and keep the surrounding rows aligned', () => {
+  const items = ['launch', 'milestone', 'task', 'sibling', 'release', 'member'].map((id) => item(id));
+  const parents = new Map([['milestone', 'launch'], ['task', 'milestone'], ['sibling', 'launch'], ['member', 'release']]);
+  const rows = containedRows(items, parents);
+  const projection = (...collapsed) => visibleContainedRows(rows, new Set(collapsed))
+    .map((entry) => [entry.row.item.id, entry.sourceIndex, entry.lastVisibleIndex, entry.collapsed]);
+  assert.deepEqual(projection('milestone'), [
+    ['launch', 0, 2, false],
+    ['milestone', 1, 1, true],
+    ['sibling', 3, 2, false],
+    ['release', 4, 4, false],
+    ['member', 5, 4, false],
+  ]);
+  assert.deepEqual(projection('launch', 'milestone').map(([id]) => id), ['launch', 'release', 'member']);
+  assert.deepEqual(projection().map(([id]) => id), items.map(({ id }) => id));
 });
 
 test('dependency connectors are orthogonal and attach to the ends the mode names', () => {

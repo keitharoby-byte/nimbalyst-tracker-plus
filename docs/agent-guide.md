@@ -836,9 +836,13 @@ For an independent tag-seeded artifact:
 ```
 
 Tag selection is fail closed. Tracker+ selects all matching active seeds,
-discovers every active normalized relationship incident to those seeds, and
-includes the opposite endpoints as one-hop boundary context. It does not
-expand through boundary nodes. Caps are applied only after the complete
+discovers active explicit timeline links and local native collection links
+incident to those seeds, and includes the opposite endpoints as one-hop
+boundary context. To group a version timeline, assign its work to the version
+milestone or release using the work item's Collection field or the container's
+Items list, then sync the timeline. A tag selects seed items. The membership
+links determine the groups in the Timeline's **Summaries** view.
+Caps are applied after the one-hop
 closure is discovered, so the generator never emits a dangling relationship
 or a partial capped graph.
 
@@ -884,7 +888,9 @@ connecting edge, but does not expand through that boundary into its graph.
 ## `native_tracker_generate_milestone_report`
 
 Use this for a durable Markdown status report for one milestone or all major
-milestones.
+milestones. Achieved milestones show 100%. Other milestones use active primary
+deliverables when present and direct collection members otherwise. Deliverable
+counts reflect the linked items' own statuses.
 
 ```json
 {

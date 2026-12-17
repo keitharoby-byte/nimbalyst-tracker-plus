@@ -437,7 +437,7 @@ class NativeTrackerReaderTests(unittest.TestCase):
         )
         self.assertEqual(result["milestones"][0]["issueKey"], "NIM-10")
         self.assertEqual(result["milestones"][0]["progress"], 25)
-        self.assertEqual(result["source"]["milestoneProgressSource"], "active primary deliverables")
+        self.assertEqual(result["source"]["milestoneProgressSource"], "milestone completion, active primary deliverables, or collection members")
         relationship_types = {edge["relationshipType"] for edge in result["relationships"]}
         self.assertEqual(
             relationship_types,

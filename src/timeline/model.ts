@@ -260,24 +260,29 @@ export function derivedMilestoneProgress(deliverables: TimelineItem[]): number {
   return Math.round(total / deliverables.length);
 }
 
-function primaryDeliverables(
+function milestoneDeliverables(
   items: TimelineItem[],
   relationships: TimelineRelationship[],
   milestoneId: string,
 ): TimelineItem[] {
   const itemsById = new Map(items.map((item) => [item.id, item]));
-  const deliverables = new Map<string, TimelineItem>();
+  const primary = new Map<string, TimelineItem>();
+  const members = new Map<string, TimelineItem>();
   for (const edge of relationships) {
-    if (
-      edge.relationshipType !== 'contributes-to'
-      || edge.targetId !== milestoneId
-      || edge.state !== 'active'
-      || !edge.primaryContribution
-    ) continue;
-    const item = itemsById.get(edge.sourceId);
-    if (item && !item.boundary) deliverables.set(item.id, item);
+    if (edge.state !== 'active') continue;
+    const inverse = edge.relationshipType === 'has-item';
+    if ((inverse ? edge.sourceId : edge.targetId) !== milestoneId) continue;
+    const item = itemsById.get(inverse ? edge.targetId : edge.sourceId);
+    if (!item || item.boundary || item.id === milestoneId) continue;
+    if (edge.relationshipType === 'contributes-to' && edge.primaryContribution) primary.set(item.id, item);
+    if ((inverse || edge.relationshipType === 'in-collection')
+      && !['milestone', 'release', 'launch'].includes(item.primaryType)) members.set(item.id, item);
   }
-  return [...deliverables.values()];
+  return [...(primary.size ? primary : members).values()];
+}
+
+function milestoneAchieved(milestone: TimelineItem): boolean {
+  return isComplete(milestone) && !CANCELLED_WORKFLOWS.has(String(milestone.workflow ?? '').toLowerCase());
 }
 
 function applyDerivedMilestoneProgress(
@@ -285,7 +290,9 @@ function applyDerivedMilestoneProgress(
   relationships: TimelineRelationship[],
 ): void {
   for (const milestone of items.filter((item) => item.primaryType === 'milestone' && !item.boundary)) {
-    milestone.progress = derivedMilestoneProgress(primaryDeliverables(items, relationships, milestone.id));
+    milestone.progress = milestoneAchieved(milestone)
+      ? 100
+      : derivedMilestoneProgress(milestoneDeliverables(items, relationships, milestone.id));
   }
 }
 
@@ -307,10 +314,6 @@ export function itemReference(item: TimelineItem): string {
   return item.issueKey || item.id;
 }
 
-export function trackerReferenceHref(item: TimelineItem): string {
-  return `nimbalyst://${encodeURIComponent(itemReference(item))}`;
-}
-
 export function relationshipLabel(edge: TimelineRelationship, inverse = false): string {
   return inverse ? RELATIONSHIP_LABELS[edge.relationshipType].inverse : RELATIONSHIP_LABELS[edge.relationshipType].forward;
 }
@@ -318,7 +321,7 @@ export function relationshipLabel(edge: TimelineRelationship, inverse = false): 
 export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date()): MilestoneSummary[] {
   const today = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / DAY_MS);
   return snapshot.milestones.map((milestone) => {
-    const deliverables = primaryDeliverables(snapshot.items, snapshot.relationships, milestone.id);
+    const deliverables = milestoneDeliverables(snapshot.items, snapshot.relationships, milestone.id);
     const complete = deliverables.filter(isComplete).length;
     const overdue = deliverables.filter((item) => {
       const due = dayNumber(item.forecastDate ?? item.dueDate);
@@ -332,8 +335,9 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
     const relevantItems = [milestone, ...deliverables];
     const blockedItems = relevantItems.filter((item) => item.executionConstraint === 'blocked');
     const waitingItems = relevantItems.filter((item) => item.executionConstraint === 'waiting');
-    const progress = derivedMilestoneProgress(deliverables);
-    const scheduleHealth: MilestoneSummary['scheduleHealth'] = isComplete(milestone) && !CANCELLED_WORKFLOWS.has(String(milestone.workflow ?? '').toLowerCase())
+    const achieved = milestoneAchieved(milestone);
+    const progress = achieved ? 100 : derivedMilestoneProgress(deliverables);
+    const scheduleHealth: MilestoneSummary['scheduleHealth'] = achieved
       ? 'achieved'
       : worstScheduleHealth(relevantItems.map((item) => item.scheduleHealth));
     const riskLevel = worstRisk(relevantItems.map((item) => item.riskLevel));

@@ -314,7 +314,7 @@ class NativeTrackerReader:
         source["excludedUndatedEvidence"] = sum(
             not self._is_active_executable(item) for item in undated_items
         )
-        source["milestoneProgressSource"] = "active primary deliverables"
+        source["milestoneProgressSource"] = "milestone completion, active primary deliverables, or collection members"
 
         for item in items:
             for key in [entry for entry in item if entry.startswith("_")]:
@@ -436,7 +436,17 @@ class NativeTrackerReader:
         )
         candidate_edges = [
             edge for edge in edges
-            if edge["id"] in candidate_link_ids and edge.get("state") == "active"
+            if edge.get("state") == "active"
+            and (
+                edge["id"] in candidate_link_ids
+                or (
+                    edge.get("sourceKind") == "native-inline-field"
+                    and edge["relationshipType"] == "in-collection"
+                    and edge["sourceId"] in items_by_id
+                    and edge["targetId"] in items_by_id
+                    and (edge["sourceId"] in seed_ids or edge["targetId"] in seed_ids)
+                )
+            )
         ]
         archived_edges = [
             edge for edge in candidate_edges
@@ -524,7 +534,7 @@ class NativeTrackerReader:
         link_fields_by_id = {str(row["id"]): fields for row, fields in link_rows}
         for edge in selected_edges:
             source_revision = source_revision or self._bounded_string(
-                link_fields_by_id[edge["id"]].get("sourceRevision"), 200
+                link_fields_by_id.get(edge["id"], {}).get("sourceRevision"), 200
             )
         for item in items:
             item.pop("archived", None)
@@ -550,7 +560,7 @@ class NativeTrackerReader:
         source = self._source(fingerprint, schema_discovery)
         source.update({
             "sourceRevision": source_revision or "unavailable",
-            "relationshipSource": "native timeline-link rows",
+            "relationshipSource": "native timeline-link rows and local inline collection membership",
             "relationshipRows": len(link_db_rows),
             "sourceItemCount": len(item_rows),
             "sourceRelationshipCount": len(link_db_rows),
@@ -3133,7 +3143,7 @@ class NativeTrackerReader:
                     {"milestoneId": milestone_id},
                 )
 
-        items_by_id = {item["id"]: item for item in snapshot["items"]}
+        deliverables_by_milestone = self._milestone_deliverables(snapshot["items"], snapshot["relationships"])
         as_of = datetime.fromtimestamp(parsed["asOfMs"] / 1000, timezone.utc)
         lookahead = as_of + timedelta(days=parsed["lookaheadDays"])
         sections: list[dict[str, Any]] = []
@@ -3141,16 +3151,8 @@ class NativeTrackerReader:
         schedule_order = {"on-track": 0, "at-risk": 1, "late": 2}
 
         for milestone in milestones:
-            contribution_edges = [
-                edge
-                for edge in snapshot["relationships"]
-                if edge["relationshipType"] == "contributes-to"
-                and edge["targetId"] == milestone["id"]
-                and edge["state"] == "active"
-                and edge.get("primaryContribution")
-            ]
-            deliverable_ids = {edge["sourceId"] for edge in contribution_edges}
-            deliverables = [items_by_id[item_id] for item_id in deliverable_ids if item_id in items_by_id]
+            deliverables = deliverables_by_milestone[milestone["id"]]
+            deliverable_ids = {item["id"] for item in deliverables}
             complete = [item for item in deliverables if self._is_complete(item)]
             overdue = [
                 item
@@ -3181,8 +3183,8 @@ class NativeTrackerReader:
             waiting_items = [
                 item for item in relevant_items if item.get("executionConstraint") == "waiting"
             ]
-            progress = self._derived_milestone_progress(deliverables)
-            workflow = str(milestone.get("workflow", "planned"))
+            achieved = self._milestone_achieved(milestone)
+            progress = 100 if achieved else self._derived_milestone_progress(deliverables)
             schedule_health = max(
                 (str(item.get("scheduleHealth", "on-track")) for item in relevant_items),
                 key=lambda value: schedule_order.get(value, 0),
@@ -3193,7 +3195,7 @@ class NativeTrackerReader:
                 (str(item.get("riskLevel", "low")) for item in relevant_items),
                 key=lambda value: risk_order.get(value, 0),
             )
-            health = "achieved" if workflow in {"achieved", "done"} else schedule_health
+            health = "achieved" if achieved else schedule_health
             milestone_findings = [
                 finding
                 for finding in snapshot["validation"]
@@ -3841,33 +3843,48 @@ class NativeTrackerReader:
         average = sum(self._effective_deliverable_progress(item) for item in deliverables) / len(deliverables)
         return int(average + 0.5)
 
+    def _milestone_achieved(self, milestone: Mapping[str, Any]) -> bool:
+        return self._is_complete(milestone) and str(milestone.get("workflow", "")).lower() not in {"cancelled", "retired"}
+
+    @staticmethod
+    def _milestone_deliverables(
+        items: list[dict[str, Any]],
+        edges: list[dict[str, Any]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        items_by_id = {item["id"]: item for item in items}
+        milestone_ids = {
+            item["id"] for item in items if item.get("primaryType") == "milestone"
+        }
+        primary: dict[str, dict[str, dict[str, Any]]] = {milestone_id: {} for milestone_id in milestone_ids}
+        members: dict[str, dict[str, dict[str, Any]]] = {milestone_id: {} for milestone_id in milestone_ids}
+        for edge in edges:
+            if edge["state"] != "active":
+                continue
+            relationship_type = edge["relationshipType"]
+            member_id, milestone_id = edge["sourceId"], edge["targetId"]
+            if relationship_type == "has-item":
+                member_id, milestone_id = milestone_id, member_id
+            member = items_by_id.get(member_id)
+            if milestone_id not in milestone_ids or not member or member.get("boundary") or member_id == milestone_id:
+                continue
+            if relationship_type == "contributes-to" and edge.get("primaryContribution"):
+                primary[milestone_id][member_id] = member
+            if relationship_type in {"in-collection", "has-item"} and member["primaryType"] not in {"milestone", "release", "launch"}:
+                members[milestone_id][member_id] = member
+        return {milestone_id: list((primary[milestone_id] or members[milestone_id]).values()) for milestone_id in milestone_ids}
+
     def _apply_derived_milestone_progress(
         self,
         items: list[dict[str, Any]],
         edges: list[dict[str, Any]],
     ) -> None:
-        items_by_id = {item["id"]: item for item in items}
-        milestone_ids = {
-            item["id"] for item in items if item.get("primaryType") == "milestone"
-        }
-        deliverables_by_milestone: dict[str, dict[str, dict[str, Any]]] = {
-            milestone_id: {} for milestone_id in milestone_ids
-        }
-        for edge in edges:
-            if (
-                edge.get("relationshipType") != "contributes-to"
-                or edge.get("state") != "active"
-                or not edge.get("primaryContribution")
-                or edge.get("targetId") not in milestone_ids
-            ):
-                continue
-            source = items_by_id.get(str(edge.get("sourceId")))
-            if source is not None:
-                deliverables_by_milestone[str(edge["targetId"])][source["id"]] = source
-        for milestone_id in milestone_ids:
-            items_by_id[milestone_id]["progress"] = self._derived_milestone_progress(
-                list(deliverables_by_milestone[milestone_id].values())
-            )
+        deliverables = self._milestone_deliverables(items, edges)
+        for milestone in items:
+            if milestone["id"] in deliverables:
+                milestone["progress"] = (
+                    100 if self._milestone_achieved(milestone)
+                    else self._derived_milestone_progress(deliverables[milestone["id"]])
+                )
 
     def _timeline_item(self, row: sqlite3.Row, fields: Mapping[str, Any]) -> dict[str, Any]:
         title = self._bounded_string(fields.get("title"), 500) or "Untitled tracker item"
@@ -4227,10 +4244,10 @@ class NativeTrackerReader:
             "milestone": ("contributes-to", False, None, True),
             "deliverables": ("contributes-to", True, None, True),
             "collection": ("in-collection", False, None, False),
+            "items": ("in-collection", True, None, False),
         }
         if scope and scope.linked:
             inline_specs.update({
-                "items": ("in-collection", True, None, False),
                 "blocks": ("depends-on", True, "hard-serial", False),
                 "implements": ("implements", False, None, False),
             })
@@ -4242,7 +4259,11 @@ class NativeTrackerReader:
             if scope and scope.linked:
                 report_ambiguous(fields, item_ids=[item["id"]], link_ids=[])
             for field, (relationship_type, reverse, hardness, legacy) in inline_specs.items():
+                if field == "items" and not (scope and scope.linked) and item["primaryType"] not in {"milestone", "release", "launch"}:
+                    continue
                 for target in self._relationship_targets(fields.get(field)):
+                    if field == "items" and not (scope and scope.linked) and target["itemId"] not in items_by_id:
+                        continue
                     source_id, target_id = (
                         (target["itemId"], item["id"])
                         if reverse
@@ -4258,7 +4279,7 @@ class NativeTrackerReader:
                     )
                     if key in explicit_keys:
                         continue
-                    if scope and scope.linked:
+                    if (scope and scope.linked) or relationship_type == "in-collection":
                         # The host may store both inline ends of the same relationship.
                         explicit_keys.add(key)
                     if relationship_type == "related":

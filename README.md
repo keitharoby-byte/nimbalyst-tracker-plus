@@ -337,14 +337,23 @@ single edge record. A dependency describes topology; it does not set the
 source item's execution constraint to blocked.
 
 The `.ntimeline` custom editor provides Timeline, Graph, and Reports views. Its
-tracker references link back to the durable native item. Timeline rows can be
-collapsed with **Compact**, while **Fit** automatically resizes the date scale
+tracker references open live items through Nimbalyst. **Compact** reduces row
+height, while **Fit** automatically resizes the date scale
 when the editor width changes; Day, Week, or Month restores manual scaling.
 In compact mode, **Critical path** toggles a red outline on calculated path
 rows. **Summaries** (on for new files) nests each item inside the one record that
-contains it: its primary milestone, else its collection, else its launch. The
-container shows a bracket over its own dates and everything inside it, and a box
-encloses its rows. Dependency edges never imply hierarchy.
+contains it: its primary milestone, else its collection, else its launch. Use
+the chevron next to a summary to collapse or expand that group. A collapsed
+summary keeps its schedule bracket and hides its nested timeline rows.
+
+For a version timeline, assign the work to the native milestone or release
+through its **Collection** field or the container's **Items** list. Sync the
+timeline again so the snapshot includes those links. A version tag selects
+records for the timeline. Grouping uses their explicit membership links.
+
+Reports show achieved milestones at 100%. Other milestones use primary
+deliverables when present and direct collection members otherwise. Deliverable
+counts reflect the work items' own statuses.
 
 Active `depends-on` edges appear as elbow arrows from the predecessor to the
 dependent, attached to the bar ends that `dependencyMode` names. Soft
@@ -358,8 +367,8 @@ visible-item count apply to Timeline and Graph and survive a tracker re-sync.
 
 The item inspector is hidden by default so the timeline uses the full editor
 width. Selecting an item opens it contextually, and its close button clears the
-selection and collapses the inspector again. Its safely encoded tracker link
-uses Nimbalyst's contextual navigation. A separate pull-request section shows
+selection and collapses the inspector again. The tracker button opens the
+live item when Nimbalyst can resolve it in the current workspace. A separate pull-request section shows
 `pullRequestNumber` and opens `pullRequestUrl` when it is a valid HTTPS URL; a
 number-only reference remains visible when no GitHub URL has been stored.
 Imported GitHub pull-request items can also resolve this section from their

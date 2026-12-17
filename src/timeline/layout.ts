@@ -99,6 +99,22 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
   return rows;
 }
 
+/** Maps rendered rows to the full tree used to calculate roll-up dates. */
+export function visibleContainedRows(rows: ContainedRow[], collapsedIds: ReadonlySet<string>) {
+  const visible: { row: ContainedRow; sourceIndex: number; collapsed: boolean }[] = [];
+  const visibleIndexBySource: number[] = [];
+  let hiddenThrough = -1;
+  rows.forEach((row, sourceIndex) => {
+    if (sourceIndex > hiddenThrough) {
+      const collapsed = row.childCount > 0 && collapsedIds.has(row.item.id);
+      visible.push({ row, sourceIndex, collapsed });
+      if (collapsed) hiddenThrough = row.lastIndex;
+    }
+    visibleIndexBySource.push(visible.length - 1);
+  });
+  return visible.map((entry) => ({ ...entry, lastVisibleIndex: visibleIndexBySource[entry.row.lastIndex]! }));
+}
+
 /** Horizontal extent of one drawn row, plus its vertical center. */
 export interface RowAnchor { left: number; right: number; y: number }
 

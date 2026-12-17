@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useCollaborativeEditor, useEditorLifecycle } from '@nimbalyst/extension-sdk';
+import { navigateToTrackerReference, useCollaborativeEditor, useEditorLifecycle, useResolvedTrackerReference } from '@nimbalyst/extension-sdk';
 import type { EditorHostProps } from '@nimbalyst/extension-sdk';
 
 import { observeSharedTimeline, readSharedTimeline, timelineCollabAdapter } from './collab';
-import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath } from './layout';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath, visibleContainedRows } from './layout';
 import type { ContainedRow, RowAnchor } from './layout';
 import {
   RELATIONSHIP_LABELS,
@@ -15,7 +15,6 @@ import {
   itemMatchesFilters,
   launchFilterSelection,
   itemReference,
-  trackerReferenceHref,
   milestoneSummaries,
   parseTimelineDocument,
   pullRequestReference,
@@ -49,6 +48,15 @@ export function TrackerTimeline({ host }: EditorHostProps) {
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [highlightCriticalPath, setHighlightCriticalPath] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const toggleRollup = useCallback((id: string) => {
+    setCollapsedIds((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
 
   const sharedDoc = host.collaboration?.yDoc;
   const viewChangedRef = useRef(false);
@@ -302,7 +310,7 @@ export function TrackerTimeline({ host }: EditorHostProps) {
           {snapshot.items.length === 0 ? (
             <EmptyState shared={Boolean(sharedDoc)} />
           ) : document.view.mode === 'timeline' ? (
-            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} criticalPathIds={snapshot.criticalPath.itemIds} highlightCriticalPath={highlightCriticalPath} summaryRows={document.view.summaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} onSelect={setSelectedId} selectedId={selectedId} />
+            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} criticalPathIds={snapshot.criticalPath.itemIds} highlightCriticalPath={highlightCriticalPath} summaryRows={document.view.summaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} collapsedIds={collapsedIds} onToggleRollup={toggleRollup} onSelect={setSelectedId} selectedId={selectedId} />
           ) : document.view.mode === 'graph' ? (
             <GraphView items={filteredItems} relationships={snapshot.relationships} onSelect={setSelectedId} selectedId={selectedId} />
           ) : (
@@ -392,7 +400,7 @@ function EmptyState({ shared }: { shared: boolean }) {
   );
 }
 
-function TimelineView({ items, allItems, relationships, criticalPathIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, selectedId, onSelect }: {
+function TimelineView({ items, allItems, relationships, criticalPathIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, collapsedIds, onToggleRollup, selectedId, onSelect }: {
   items: TimelineItem[];
   allItems: TimelineItem[];
   relationships: TimelineRelationship[];
@@ -402,6 +410,8 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
   zoom: TimelineZoom;
   fitToWidth: boolean;
   compactRows: boolean;
+  collapsedIds: ReadonlySet<string>;
+  onToggleRollup: (id: string) => void;
   selectedId: string | null;
   onSelect: (id: string) => void;
 }) {
@@ -421,6 +431,7 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
     }
     return containedRows(items.filter((item) => shown.has(item.id)), parents);
   }, [items, allItems, relationships, summaryRows]);
+  const visibleRows = useMemo(() => visibleContainedRows(rows, collapsedIds), [rows, collapsedIds]);
   const scheduled = useMemo(() => rows.map((row) => row.item), [rows]);
   const undated = items.filter((item) => !item.startDate && !item.dueDate && !item.forecastDate);
   const unscheduled = activeUnscheduledItems(items);
@@ -455,8 +466,12 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
 
   const rowHeight = compactRows ? 34 : 58;
   const markerSize = compactRows ? 13 : 17;
-  const geometry = timelineGeometry(rows, range.start, pxPerDay, rowHeight, markerSize);
-  const rowIndexById = new Map(rows.map((row, index) => [row.item.id, index]));
+  const fullGeometry = useMemo(() => timelineGeometry(rows, range.start, pxPerDay, markerSize), [rows, range.start, pxPerDay, markerSize]);
+  const geometry = visibleRows.map(({ sourceIndex }, index) => {
+    const entry = fullGeometry[sourceIndex]!;
+    return { ...entry, anchor: { ...entry.anchor, y: (index + 0.5) * rowHeight } };
+  });
+  const rowIndexById = new Map(visibleRows.map(({ row }, index) => [row.item.id, index]));
   const connectors = relationships.flatMap((edge) => {
     if (edge.relationshipType !== 'depends-on' || edge.state === 'retired' || edge.state === 'superseded') return [];
     // The source of a depends-on edge is the dependent; its target comes first.
@@ -469,7 +484,7 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
     const isSelected = selectedId === edge.sourceId || selectedId === edge.targetId;
     return [{ edge, points, className: `nt-dependency state-${edge.state} ${edge.hardness === 'soft-coordination' ? 'soft' : ''} ${isCriticalEdge ? 'critical' : ''} ${isSelected ? 'selected' : ''}` }];
   });
-  const overlay = { left: LABEL_WIDTH, top: TIMELINE_HEADER_HEIGHT, width: gridWidth, height: rows.length * rowHeight };
+  const overlay = { left: LABEL_WIDTH, top: TIMELINE_HEADER_HEIGHT, width: gridWidth, height: visibleRows.length * rowHeight };
 
   return (
     <div ref={scrollRef} className={`nt-timeline-scroll ${compactRows ? 'compact' : ''} ${fitToWidth ? 'fit-width' : ''} ${compactRows && highlightCriticalPath ? 'show-critical-path' : ''} ${summaryRows ? 'show-summary-rows' : ''}`}>
@@ -487,19 +502,19 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
           {ticks.map((day) => <div key={day} className="nt-time-tick" style={{ left: (day - range.start) * pxPerDay }}>{formatTick(dayToIso(day), effectiveZoom)}</div>)}
         </div>
         <div className="nt-containers" style={overlay} aria-hidden="true">
-          {rows.map((row, index) => {
+          {visibleRows.map(({ row, collapsed, lastVisibleIndex }, index) => {
             if (!row.childCount) return null;
             const { groupLeft, groupRight } = geometry[index]!;
-            const pad = 6 + row.nestedLevels * 4;
+            const pad = 6 + (collapsed ? 0 : row.nestedLevels) * 4;
             return <div key={row.item.id} className="nt-container" style={{
               left: groupLeft - pad,
               width: groupRight - groupLeft + pad * 2,
               top: index * rowHeight + 2,
-              height: (row.lastIndex - index + 1) * rowHeight - 5 - row.depth * 2,
+              height: (lastVisibleIndex - index + 1) * rowHeight - 5 - row.depth * 2,
             }} />;
           })}
         </div>
-        {rows.map((row, index) => {
+        {visibleRows.map(({ row, collapsed }, index) => {
           const { item } = row;
           const { markerLeft, rollupLeft, rollupRight } = geometry[index]!;
           const isCriticalPath = criticalIds.has(item.id);
@@ -514,15 +529,22 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
           const forecastLeft = forecastEnd === null ? null : Math.max(0, (forecastEnd - range.start) * pxPerDay);
           return (
             <React.Fragment key={item.id}>
-              <button className={`nt-row-label nt-sticky-label ${selectedId === item.id ? 'selected' : ''} ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''} ${item.boundary ? 'nt-boundary' : ''}`} style={isSummaryChild ? { paddingLeft: 14 + row.depth * TREE_INDENT } : undefined} onClick={() => onSelect(item.id)}>
+              <div className={`nt-row-label nt-sticky-label ${selectedId === item.id ? 'selected' : ''} ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''} ${item.boundary ? 'nt-boundary' : ''}`} style={isSummaryChild ? { paddingLeft: 14 + row.depth * TREE_INDENT } : undefined}>
                 {row.rails.map((continues, level) => {
                   const isOwn = level === row.depth - 1;
                   return (continues || isOwn) && <i key={level} className={`nt-tree-rail ${isOwn ? 'own' : ''} ${continues ? '' : 'last'}`} style={{ left: 14 + level * TREE_INDENT }} />;
                 })}
-                <span className={`nt-type-dot workflow-${slug(item.workflow)}`} />
-                <span className="nt-row-copy"><strong>{item.title}</strong><small>{itemReference(item)} · {item.workflow || 'unset'} / {item.executionConstraint}{isSummary ? ` · contains ${row.childCount}` : ''}</small></span>
-                {item.isCritical && <span className="nt-critical-badge">critical path</span>}
-              </button>
+                {isSummary && (
+                  <button type="button" className="nt-rollup-toggle" aria-expanded={!collapsed} aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${item.title}`} title={collapsed ? 'Expand roll-up' : 'Collapse roll-up'} onClick={() => onToggleRollup(item.id)}>
+                    <i aria-hidden="true" />
+                  </button>
+                )}
+                <button type="button" className="nt-row-select" onClick={() => onSelect(item.id)}>
+                  <span className={`nt-type-dot workflow-${slug(item.workflow)}`} />
+                  <span className="nt-row-copy"><strong>{item.title}</strong><small>{itemReference(item)} · {item.workflow || 'unset'} / {item.executionConstraint}{isSummary ? ` · contains ${row.childCount}` : ''}</small></span>
+                  {item.isCritical && <span className="nt-critical-badge">critical path</span>}
+                </button>
+              </div>
               <div className={`nt-grid-row ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''}`} style={{ width: gridWidth, '--nt-day-width': `${pxPerDay}px` } as React.CSSProperties} onClick={() => onSelect(item.id)}>
                 {isSummary && (
                   <div className={`nt-rollup health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: rollupLeft, width: rollupRight - rollupLeft }} title={`${item.title}: contains ${row.childCount} item${row.childCount === 1 ? '' : 's'}${item.progress == null ? '' : `, ${Math.round(item.progress)}% complete`}`}>
@@ -563,7 +585,7 @@ function TimelineView({ items, allItems, relationships, criticalPathIds, highlig
 }
 
 interface RowGeometry {
-  anchor: RowAnchor;
+  anchor: Omit<RowAnchor, 'y'>;
   markerLeft: number;
   /** Own dates plus everything contained, in pixels. */
   rollupLeft: number;
@@ -573,7 +595,7 @@ interface RowGeometry {
   groupRight: number;
 }
 
-function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, rowHeight: number, markerSize: number): RowGeometry[] {
+function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, markerSize: number): RowGeometry[] {
   const result: RowGeometry[] = new Array(rows.length);
   // Contained rows follow their container, so a reverse pass sees them first.
   for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -584,13 +606,12 @@ function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: nu
     const center = (markerDay - rangeStart + 0.5) * pxPerDay;
     const markerLeft = center - markerSize / 2;
     const reach = markerSize * 0.75 + 2;
-    const y = index * rowHeight + rowHeight / 2;
     const barLeft = days.length ? (Math.min(...days) - rangeStart) * pxPerDay : Infinity;
     const barRight = days.length ? (Math.max(...days) - rangeStart + 1) * pxPerDay : -Infinity;
     if (!childCount) {
       const left = isMilestone ? center - reach : barLeft;
       const right = isMilestone ? center + reach : barRight;
-      result[index] = { anchor: { left, right, y }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
+      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
       continue;
     }
     const contained = result.slice(index + 1, lastIndex + 1);
@@ -598,7 +619,7 @@ function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: nu
     const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
     const hasMarker = isMilestone && days.length > 0;
     result[index] = {
-      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight, y },
+      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight },
       markerLeft,
       rollupLeft,
       rollupRight,
@@ -743,6 +764,7 @@ function ItemDetails({ item, relationships, items, onSelect, onClose }: {
   onClose: () => void;
 }) {
   const itemsById = useMemo(() => new Map(items.map((entry) => [entry.id, entry])), [items]);
+  const trackerReference = useResolvedTrackerReference(item.id);
   const pullRequest = pullRequestReference(item);
   const delivery = deliveryReferences(item);
   const incidentRelationships = relationships
@@ -762,7 +784,9 @@ function ItemDetails({ item, relationships, items, onSelect, onClose }: {
       <h2>{item.title}</h2>
       <div className="nt-tracker-reference">
         <span>Tracker item</span>
-        <a className="nt-tracker-link" href={trackerReferenceHref(item)}>{itemReference(item)} ↗</a>
+        {trackerReference
+          ? <button type="button" className="nt-tracker-link" onClick={() => navigateToTrackerReference(trackerReference)} title="Open tracker item">{itemReference(item)} ↗</button>
+          : <small className="nt-tracker-unavailable">{itemReference(item)} · Unavailable in this workspace</small>}
       </div>
       <div className="nt-state-stack">
         <StateLine label="Workflow" value={item.workflow || 'Not set'} className={`workflow-${slug(item.workflow)}`} />
