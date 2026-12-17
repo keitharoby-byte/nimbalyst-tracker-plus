@@ -896,6 +896,35 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertEqual(alpha["source"]["closure"]["strategy"], "active-one-hop-boundary")
         self.assertEqual(alpha["source"]["truncation"], {"source": False, "cap": False, "response": False})
 
+    def test_tag_seeded_snapshot_includes_native_collection_and_items(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            self._insert(connection, "version", "REL-90", "milestone", {
+                "title": "Version milestone", "status": "active", "items": ["version-work", "inverse-only", "untagged-work"],
+            })
+            self._insert(connection, "version-work", "REL-91", "bug", {
+                "title": "Tagged work", "status": "done", "tags": ["version-90"], "collection": "version",
+            })
+            self._insert(connection, "untagged-work", "REL-92", "bug", {
+                "title": "Other work", "status": "open",
+            })
+            self._insert(connection, "inverse-only", "REL-93", "bug", {
+                "title": "Tagged work on the milestone's Items list", "status": "open", "tags": ["version-90"],
+            })
+            connection.commit()
+        snapshot = self.reader.timeline_snapshot({
+            "workspacePath": self.workspace,
+            "includeUnscheduled": True,
+            "maxItems": 50,
+            "selector": {"launchTags": ["version-90"]},
+        })
+        self.assertEqual({item["id"] for item in snapshot["items"]}, {"version", "version-work", "inverse-only"})
+        self.assertCountEqual(
+            [(edge["sourceId"], edge["targetId"], edge["relationshipType"]) for edge in snapshot["relationships"]],
+            [("version-work", "version", "in-collection"), ("inverse-only", "version", "in-collection")],
+        )
+        milestone = next(item for item in snapshot["items"] if item["id"] == "version")
+        self.assertEqual(milestone["progress"], 50)
+
     def test_tag_seeded_multi_tag_union_and_identity_are_deterministic(self) -> None:
         params = {
             "workspacePath": self.workspace,

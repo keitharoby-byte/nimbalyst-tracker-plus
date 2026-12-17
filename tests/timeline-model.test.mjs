@@ -11,7 +11,6 @@ import {
   parseTimelineDocument,
   pullRequestReference,
   deliveryReferences,
-  trackerReferenceHref,
 } from '../src/timeline/model.ts';
 
 test('completion and schedule filters compose and pull request references stay safe', () => {
@@ -61,11 +60,6 @@ test('completion and schedule filters compose and pull request references stay s
     number: 7,
     url: null,
   });
-  assert.equal(
-    trackerReferenceHref({ ...document.snapshot.items[0], issueKey: 'NIM 1/#' }),
-    'nimbalyst://NIM%201%2F%23',
-  );
-
   const legacy = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: { items: [] } }));
   assert.deepEqual(legacy.filters.completionStates, ['active', 'complete']);
   assert.deepEqual(legacy.filters.scheduleHealth, ['on-track', 'at-risk', 'late']);
@@ -128,6 +122,40 @@ test('milestone progress is derived from primary deliverables and ignores the st
   assert.equal(effectiveDeliverableProgress({ ...deliverables[0], workflow: 'done', progress: null }), 100);
   assert.equal(effectiveDeliverableProgress({ ...deliverables[0], progress: null }), 0);
   assert.equal(derivedMilestoneProgress([]), 0);
+});
+
+test('completed milestones show 100% and active milestones count native collection members', () => {
+  const record = (id, primaryType, workflow, extra = {}) => ({ id, title: id, primaryType, workflow, ...extra });
+  const link = (sourceId, targetId, relationshipType, state = 'active') => ({ sourceId, targetId, relationshipType, state });
+  const document = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: {
+      items: [
+        record('finished', 'milestone', 'done'),
+        record('active', 'milestone', 'active'),
+        record('cancelled', 'milestone', 'cancelled'),
+        record('done-work', 'bug', 'done'),
+        record('open-work', 'task', 'active', { progress: 20 }),
+        record('boundary', 'task', 'done', { boundary: true }),
+        record('retired-link', 'task', 'done'),
+      ],
+      relationships: [
+        link('done-work', 'active', 'in-collection'),
+        link('active', 'done-work', 'has-item'),
+        link('open-work', 'active', 'in-collection'),
+        link('boundary', 'active', 'in-collection'),
+        link('retired-link', 'active', 'in-collection', 'retired'),
+      ],
+    },
+  }));
+  const summaries = new Map(milestoneSummaries(document.snapshot).map((summary) => [summary.milestone.id, summary]));
+  assert.equal(summaries.get('finished').progress, 100);
+  assert.equal(summaries.get('finished').deliverables.length, 0);
+  assert.equal(summaries.get('cancelled').progress, 0);
+  assert.equal(summaries.get('active').progress, 60);
+  assert.equal(summaries.get('active').complete, 1);
+  assert.equal(summaries.get('active').deliverables.length, 2);
+  assert.equal(document.snapshot.milestones.find((item) => item.id === 'active').progress, 60);
 });
 
 test('native projection relationships survive parsing and hydrate milestone dimensions', () => {
