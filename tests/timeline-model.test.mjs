@@ -187,13 +187,32 @@ test('critical path recomputes on the selected work and excludes external, soft 
     edge('outside', 'a', 'outside', 'finish-to-start'),
     edge('soft', 'c', 'a', 'finish-to-start', 50, 'soft-coordination'),
   ];
-  const result = calculateCriticalPath(items.filter((item) => item.id !== 'outside'), edges);
+  const result = calculateCriticalPath(items.filter((item) => item.id !== 'outside'), edges, new Set());
   assert.deepEqual(result.summary, { durationDays: 8, itemIds: ['a', 'b', 'c'], cycleItemIds: [] });
   assert.deepEqual([...result.edgeIds].sort(), ['finish', 'start']);
   assert.equal(result.slackById.has('context'), false);
-  const cycle = calculateCriticalPath(items, [...edges, edge('cycle', 'a', 'c', 'finish-to-start')]);
+  const cycle = calculateCriticalPath(items, [...edges, edge('cycle', 'a', 'c', 'finish-to-start')], new Set());
   assert.deepEqual(cycle.summary.cycleItemIds, ['a', 'b', 'c']);
   assert.equal(cycle.summary.itemIds.length, 0);
+});
+
+test('a release and its summary bars cannot displace the individual critical tasks', () => {
+  const items = [
+    { id: 'release', primaryType: 'release', durationDays: 45 },
+    { id: 'summary', primaryType: 'task', durationDays: 30 },
+    { id: 'build', primaryType: 'task', durationDays: 3 },
+    { id: 'verify', primaryType: 'task', durationDays: 2 },
+  ];
+  const dependency = (id, sourceId, targetId, dependencyMode) => ({
+    id, sourceId, targetId, dependencyMode, leadLagDays: 0, hardness: 'hard-serial', relationshipType: 'depends-on', state: 'active',
+  });
+  const result = calculateCriticalPath(items, [
+    dependency('release-finish', 'release', 'verify', 'finish-to-finish'),
+    dependency('summary-finish', 'summary', 'verify', 'finish-to-finish'),
+    dependency('work-sequence', 'verify', 'build', 'finish-to-start'),
+  ], new Set(['summary']));
+  assert.deepEqual(result.summary, { durationDays: 5, itemIds: ['build', 'verify'], cycleItemIds: [] });
+  assert.deepEqual([...result.edgeIds], ['work-sequence']);
 });
 
 test('milestone progress is derived from primary deliverables and ignores the stored milestone value', () => {

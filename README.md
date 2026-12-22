@@ -352,8 +352,9 @@ releases to show their combined work.
 Dashed borders mark related items included for context outside the selection.
 With releases selected, a dashed dependency row identifies the predecessor or
 successor, the linked item, and the timing mode. Select the row to see every
-dependency that brought it into the view. Critical path is recalculated from
-active hard-serial dependencies within the filtered release work.
+dependency that brought it into the view. Critical path uses active
+hard-serial dependencies between individual items in the filtered release
+work. Roll-up bars and their dependencies stay visible as context.
 
 For a version timeline, assign the work to the native milestone or release
 through its **Collection** field or the container's **Items** list. Sync the

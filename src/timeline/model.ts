@@ -292,8 +292,10 @@ export function contextualDependencies(
 }
 
 /** Recompute the reader's hard-serial schedule on the selected subgraph. */
-export function calculateCriticalPath(items: TimelineItem[], relationships: TimelineRelationship[]) {
-  const durations = new Map(items.filter((item) => !item.boundary).map((item) => [item.id, item.durationDays]));
+export function calculateCriticalPath(items: TimelineItem[], relationships: TimelineRelationship[], summaryIds: ReadonlySet<string>) {
+  const durations = new Map(items
+    .filter((item) => !item.boundary && !summaryIds.has(item.id) && item.primaryType !== 'release' && item.primaryType !== 'launch')
+    .map((item) => [item.id, item.durationDays]));
   const successors = new Map<string, { id: string; target: string; offset: number }[]>();
   const indegree = new Map<string, number>();
   for (const edge of relationships) {

@@ -179,12 +179,11 @@ export function TrackerTimeline({ host }: EditorHostProps) {
 
   const scope = useMemo(() => timelineScopeSelection(document.snapshot, document.filters), [document.snapshot, document.filters]);
   const containmentParents = useMemo(() => {
-    if (!document.view.summaryRows || document.view.mode !== 'timeline') return new Map<string, string>();
     const items = scope.roots[0]?.primaryType === 'release'
       ? document.snapshot.items.filter((item) => scope.itemIds.has(item.id) && !scope.boundaryIds.has(item.id))
       : document.snapshot.items;
     return containmentParentIds(items, document.snapshot.relationships);
-  }, [document.snapshot, document.view.mode, document.view.summaryRows, scope]);
+  }, [document.snapshot, scope]);
   const filteredItems = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const stateFiltered = document.snapshot.items
@@ -204,9 +203,11 @@ export function TrackerTimeline({ host }: EditorHostProps) {
     ].some((value) => String(value ?? '').toLowerCase().includes(needle)));
   }, [document.filters, document.snapshot, scope, search]);
   const contextDependencies = useMemo(() => contextualDependencies(document.snapshot, scope), [document.snapshot, scope]);
-  const scopedPath = useMemo(() => scope.roots.length
-    ? calculateCriticalPath(filteredItems, document.snapshot.relationships)
-    : null, [scope.roots.length, filteredItems, document.snapshot.relationships]);
+  const scopedPath = useMemo(() => {
+    if (!scope.roots.length) return null;
+    const summaryIds = new Set([...containmentParents.values(), ...scope.roots.map((item) => item.id)]);
+    return calculateCriticalPath(filteredItems, document.snapshot.relationships, summaryIds);
+  }, [scope, containmentParents, filteredItems, document.snapshot.relationships]);
   const criticalPath = scopedPath?.summary ?? document.snapshot.criticalPath;
 
   const selected = useMemo(
@@ -272,7 +273,7 @@ export function TrackerTimeline({ host }: EditorHostProps) {
                 Summaries
               </button>
               {document.view.compactRows && (scopedPath || criticalPath.itemIds.length > 0) && (
-                <button className={`nt-critical-toggle ${highlightCriticalPath && criticalPath.itemIds.length ? 'active' : ''}`} onClick={() => setHighlightCriticalPath((current) => !current)} aria-pressed={highlightCriticalPath && criticalPath.itemIds.length > 0} disabled={!criticalPath.itemIds.length} title={criticalPath.cycleItemIds.length ? 'Dependency cycle prevents calculation' : scopedPath ? 'Critical path within the filtered release work' : 'Highlight calculated critical-path rows with a red outline'}>
+                <button className={`nt-critical-toggle ${highlightCriticalPath && criticalPath.itemIds.length ? 'active' : ''}`} onClick={() => setHighlightCriticalPath((current) => !current)} aria-pressed={highlightCriticalPath && criticalPath.itemIds.length > 0} disabled={!criticalPath.itemIds.length} title={criticalPath.cycleItemIds.length ? 'Dependency cycle prevents calculation' : !criticalPath.itemIds.length ? 'No active hard-serial dependencies between individual work items in this view' : scopedPath ? 'Critical path within the filtered release work' : 'Highlight calculated critical-path rows with a red outline'}>
                   Critical path ({criticalPath.itemIds.length})
                 </button>
               )}
