@@ -2,6 +2,7 @@ export {
   TOOL_GET_WITH_COMMENTS,
   TOOL_LIST_COMMENTS,
   TOOL_MILESTONE_REPORT,
+  TOOL_VALIDATE_ROLLUPS,
   TOOL_NAMES,
   TOOL_QUERY,
   TOOL_SYNC_TIMELINE,
@@ -13,6 +14,7 @@ export type ReaderMethod =
   | 'get_with_comments'
   | 'timeline_snapshot'
   | 'milestone_report'
+  | 'validate_rollups'
   | 'query_items'
   | 'traverse_graph';
 

@@ -417,19 +417,19 @@ class PredicateCompiler:
         if field == "typeTags": return "type_tags"
         if field == "archived": return "archived"
         if field in {"created", "updated"}: return field
-        if field == "packetId":
+        if field in {"packetId", "status"}:
             return f"""(
-                WITH RECURSIVE packet_envelopes(value, depth) AS (
+                WITH RECURSIVE field_envelopes(value, depth) AS (
                     SELECT data, 0
                     UNION ALL
                     SELECT json_extract(value, '$.customFields'), depth + 1
-                    FROM packet_envelopes
+                    FROM field_envelopes
                     WHERE depth < {self.custom_fields_max_depth}
                       AND json_type(value, '$.customFields') = 'object'
                 )
-                SELECT json_extract(value, '$.packetId')
-                FROM packet_envelopes
-                WHERE json_type(value, '$.packetId') IS NOT NULL
+                SELECT json_extract(value, '$.{field}')
+                FROM field_envelopes
+                WHERE json_type(value, '$.{field}') IS NOT NULL
                 ORDER BY depth ASC
                 LIMIT 1
             )"""

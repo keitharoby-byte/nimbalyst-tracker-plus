@@ -15,8 +15,8 @@
 - Python: standard-library `sqlite3`
 
 The extension builds, installs, reloads, and exposes one `.ntimeline` custom
-editor plus six backend methods. Four read/query tools use a least-privilege
-module requesting only `mcp-server-register`; two projection tools use a
+editor plus seven backend methods. Four read/query tools use a least-privilege
+module requesting only `mcp-server-register`. Three projection tools use a
 separate module that additionally requests `workspace-files`.
 
 The adapter requires the `tracker_items` columns listed in

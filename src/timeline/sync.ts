@@ -39,6 +39,7 @@ const DEFAULT_VIEW = {
   compactRows: true,
   fitToWidth: true,
   summaryRows: true,
+  featureSummaryRows: true,
 };
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -104,7 +105,13 @@ export function prepareTimelineSync(
   filters.includeUnscheduled = params.includeUnscheduled;
   if (typeof params.from === 'string') filters.from = params.from;
   if (typeof params.to === 'string') filters.to = params.to;
-  if (typeof params.launch === 'string') filters.launch = params.launch;
+  if (typeof params.launch === 'string') {
+    filters.launch = params.launch;
+    delete filters.release;
+    delete filters.releases;
+  } else if (previousSnapshot.source && isRecord(previousSnapshot.source) && previousSnapshot.source.rootLaunch) {
+    delete filters.launch;
+  }
 
   return {
     document: {

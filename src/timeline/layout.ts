@@ -2,6 +2,12 @@ import type { DependencyMode, TimelineItem, TimelineRelationship } from './types
 
 export interface Point { x: number; y: number }
 
+export const TIMELINE_LABEL_WIDTH = { min: 220, default: 320, max: 1000 };
+
+export function clampTimelineLabelWidth(width: number): number {
+  return Math.min(TIMELINE_LABEL_WIDTH.max, Math.max(TIMELINE_LABEL_WIDTH.min, Math.round(width)));
+}
+
 export interface ContainedRow {
   item: TimelineItem;
   /** Zero for a row that nothing contains. */
@@ -26,6 +32,35 @@ const CONTAINMENT_RULES: Array<(edge: TimelineRelationship) => [string, string] 
   (edge) => edge.relationshipType === 'part-of-launch' ? [edge.sourceId, edge.targetId] : null,
 ];
 
+export function featureContributionParentIds(items: TimelineItem[], relationships: TimelineRelationship[]): Map<string, string> {
+  const types = new Map(items.map((item) => [item.id, item.primaryType]));
+  const candidates = new Map<string, { all: Set<string>; primary: Set<string> }>();
+  for (const edge of relationships) {
+    const childType = types.get(edge.sourceId);
+    if (edge.state !== 'active' || edge.relationshipType !== 'contributes-to'
+      || (childType !== 'task' && childType !== 'bug') || types.get(edge.targetId) !== 'feature') continue;
+    const parents = candidates.get(edge.sourceId) ?? { all: new Set<string>(), primary: new Set<string>() };
+    parents.all.add(edge.targetId);
+    if (edge.primaryContribution) parents.primary.add(edge.targetId);
+    candidates.set(edge.sourceId, parents);
+  }
+  const result = new Map<string, string>();
+  for (const [child, { all, primary }] of candidates) {
+    const eligible = primary.size ? primary : all;
+    if (eligible.size === 1) result.set(child, [...eligible][0]!);
+  }
+  return result;
+}
+
+export function featureContributorCounts(items: TimelineItem[], parents: ReadonlyMap<string, string>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const featureId = parents.get(item.id);
+    if (featureId !== undefined && !item.boundary) counts.set(featureId, (counts.get(featureId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
  * One container per item. A rule that names several containers is ambiguous and
  * is skipped, so the item falls through to the next, broader rule.
@@ -33,9 +68,11 @@ const CONTAINMENT_RULES: Array<(edge: TimelineRelationship) => [string, string] 
 export function containmentParentIds(
   items: TimelineItem[],
   relationships: TimelineRelationship[],
+  { containerSummaries = true, featureSummaries = true } = {},
 ): Map<string, string> {
-  const ids = new Set(items.map((item) => item.id));
-  const result = new Map<string, string>();
+  const types = new Map(items.map((item) => [item.id, item.primaryType]));
+  const result = featureSummaries ? featureContributionParentIds(items, relationships) : new Map<string, string>();
+  if (!containerSummaries) return result;
   for (const rule of CONTAINMENT_RULES) {
     const candidates = new Map<string, Set<string>>();
     for (const edge of relationships) {
@@ -43,7 +80,8 @@ export function containmentParentIds(
       const pair = rule(edge);
       if (!pair) continue;
       const [child, parent] = pair;
-      if (child === parent || !ids.has(child) || !ids.has(parent) || result.has(child)) continue;
+      if (child === parent || !types.has(child) || !types.has(parent) || result.has(child)) continue;
+      if (edge.relationshipType === 'contributes-to' && types.get(parent) === 'feature') continue;
       const parents = candidates.get(child) ?? new Set<string>();
       parents.add(parent);
       candidates.set(child, parents);
@@ -97,6 +135,31 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
   for (const item of roots) if (children.has(item.id)) append(item, 0, []);
   for (const item of roots) if (!children.has(item.id)) append(item, 0, []);
   return rows;
+}
+
+export function hasTimelineDates(item: TimelineItem): boolean {
+  return Boolean(item.startDate || item.dueDate || item.forecastDate);
+}
+
+/** Keep undated tasks and bugs with their visible roll-up so they can be collapsed with it. */
+export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>): ContainedRow[] {
+  const visibleIds = new Set(items.map((item) => item.id));
+  const shown = new Set<string>();
+  for (const item of items) {
+    let parent = parents.get(item.id);
+    if (!hasTimelineDates(item)) {
+      if (item.primaryType !== 'task' && item.primaryType !== 'bug') continue;
+      while (parent !== undefined && !visibleIds.has(parent)) parent = parents.get(parent);
+      if (parent === undefined) continue;
+    }
+    shown.add(item.id);
+    while (parent !== undefined) {
+      if (shown.has(parent)) break;
+      shown.add(parent);
+      parent = parents.get(parent);
+    }
+  }
+  return containedRows(items.filter((item) => shown.has(item.id)), parents);
 }
 
 /** Maps rendered rows to the full tree used to calculate roll-up dates. */

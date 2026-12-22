@@ -3,10 +3,13 @@ import test from 'node:test';
 
 import {
   activeUnscheduledItems,
+  calculateCriticalPath,
+  contextualDependencies,
   derivedMilestoneProgress,
   effectiveDeliverableProgress,
   itemMatchesFilters,
-  launchFilterSelection,
+  timelineScopeSelection,
+  releaseFilterOptions,
   milestoneSummaries,
   parseTimelineDocument,
   pullRequestReference,
@@ -65,6 +68,17 @@ test('completion and schedule filters compose and pull request references stay s
   assert.deepEqual(legacy.filters.scheduleHealth, ['on-track', 'at-risk', 'late']);
 });
 
+test('saved title widths round-trip and stay within the resize bounds', () => {
+  const parseWidth = (labelWidth) => parseTimelineDocument(JSON.stringify({
+    version: 2, view: { labelWidth }, snapshot: { items: [] },
+  })).view.labelWidth;
+  assert.equal(parseWidth(468), 468);
+  assert.equal(parseWidth(30), 220);
+  assert.equal(parseWidth(5000), 1000);
+  assert.equal(parseWidth('468'), undefined);
+  assert.equal(parseWidth(), undefined);
+});
+
 test('launch filter keeps explicit members and marks one-hop context as boundary', () => {
   const document = parseTimelineDocument(JSON.stringify({
     version: 2,
@@ -82,10 +96,165 @@ test('launch filter keeps explicit members and marks one-hop context as boundary
       ],
     },
   }));
-  const selection = launchFilterSelection(document.snapshot, document.filters.launch);
+  const selection = timelineScopeSelection(document.snapshot, document.filters);
   assert.deepEqual([...selection.itemIds].sort(), ['boundary', 'launch', 'member']);
   assert.deepEqual([...selection.memberIds], ['member']);
   assert.deepEqual([...selection.boundaryIds], ['boundary']);
+});
+
+test('a rooted launch uses the stored member list even without membership edges', () => {
+  const document = parseTimelineDocument(JSON.stringify({ version: 2, filters: { launch: 'LAUNCH-1' }, snapshot: {
+    source: { rootLaunch: 'LAUNCH-1' }, items: [
+      { id: 'launch', issueKey: 'LAUNCH-1', title: 'Launch', primaryType: 'launch' },
+      { id: 'member', title: 'Member', primaryType: 'task', launchMember: true },
+      { id: 'outside', title: 'Outside', primaryType: 'task', boundary: true },
+    ],
+  } }));
+  assert.deepEqual([...timelineScopeSelection(document.snapshot, document.filters).memberIds], ['member']);
+});
+
+test('release filter follows native collection membership through nested milestones', () => {
+  const item = (id, primaryType, extra = {}) => ({ id, title: id, primaryType, ...extra });
+  const edge = (sourceId, targetId, relationshipType, extra = {}) => ({ sourceId, targetId, relationshipType, state: 'active', ...extra });
+  const document = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    filters: { release: 'REL-12', launch: 'OLD' },
+    snapshot: {
+      items: [
+        item('release', 'release', { issueKey: 'REL-12' }),
+        item('other-release', 'release'),
+        item('old', 'launch', { launchKey: 'OLD' }),
+        item('milestone', 'milestone'),
+        item('task', 'task'),
+        item('bug', 'bug'),
+        item('dependency', 'task'),
+        item('distant', 'task'),
+        item('retired', 'task'),
+      ],
+      relationships: [
+        edge('milestone', 'release', 'in-collection'),
+        edge('task', 'milestone', 'contributes-to', { primaryContribution: true }),
+        edge('release', 'bug', 'has-item'),
+        edge('bug', 'other-release', 'in-collection'),
+        edge('release', 'milestone', 'in-collection'),
+        edge('task', 'dependency', 'depends-on'),
+        edge('dependency', 'distant', 'depends-on'),
+        edge('retired', 'release', 'in-collection', { state: 'retired' }),
+      ],
+    },
+  }));
+  const scope = timelineScopeSelection(document.snapshot, document.filters);
+  assert.deepEqual(scope.roots.map((item) => item.id), ['release']);
+  assert.deepEqual([...scope.memberIds].sort(), ['bug', 'milestone', 'task']);
+  assert.deepEqual([...scope.boundaryIds], ['dependency']);
+  assert.deepEqual(contextualDependencies(document.snapshot, scope).get('dependency'), ['Predecessor to task · finish-to-start']);
+  assert.deepEqual([...scope.itemIds].sort(), ['bug', 'dependency', 'milestone', 'release', 'task']);
+  assert.deepEqual(timelineScopeSelection(document.snapshot, { launch: 'REL-12' }).roots.map((item) => item.id), ['release']);
+  assert.equal(timelineScopeSelection(document.snapshot, { release: 'missing' }).itemIds.size, 9);
+
+  document.snapshot.relationships.push({
+    sourceId: 'dependency', targetId: 'other-release', relationshipType: 'in-collection', state: 'active',
+  });
+  const multi = timelineScopeSelection(document.snapshot, { releases: ['REL-12', 'release', 'other-release'] });
+  assert.deepEqual(multi.roots.map((item) => item.id), ['other-release', 'release']);
+  assert.deepEqual([...multi.memberIds].sort(), ['bug', 'dependency', 'milestone', 'task']);
+  assert.deepEqual([...multi.boundaryIds], ['distant']);
+  assert.equal(contextualDependencies(document.snapshot, multi).has('dependency'), false);
+  assert.equal(timelineScopeSelection(document.snapshot, { releases: [] }).itemIds.size, 9);
+});
+
+test('the Release checklist and its selection follow the Completion filter', () => {
+  const snapshot = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: { items: [
+      { id: 'done', primaryType: 'release', title: 'Beta', workflow: 'released' },
+      { id: 'open', primaryType: 'release', title: 'Alpha', workflow: 'in-progress' },
+      { id: 'task', primaryType: 'task', title: 'Work', workflow: 'to-do' },
+    ] },
+  })).snapshot;
+  const selected = { releases: ['done', 'open'] };
+  assert.deepEqual(releaseFilterOptions(snapshot.items, ['active', 'complete']).map((item) => item.id), ['open', 'done']);
+  assert.deepEqual(releaseFilterOptions(snapshot.items, ['active']).map((item) => item.id), ['open']);
+  assert.deepEqual(timelineScopeSelection(snapshot, { ...selected, completionStates: ['active'] }).roots.map((item) => item.id), ['open']);
+  assert.deepEqual(timelineScopeSelection(snapshot, { ...selected, completionStates: ['complete'] }).roots.map((item) => item.id), ['done']);
+  assert.equal(timelineScopeSelection(snapshot, { releases: ['done'], completionStates: ['active'] }).itemIds.size, 3);
+});
+
+test('release scope includes tasks and bugs that contribute to a member feature', () => {
+  const snapshot = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: {
+      items: [
+        { id: 'release', primaryType: 'release', title: 'Release' },
+        { id: 'feature', primaryType: 'feature', title: 'Feature' },
+        { id: 'bug', primaryType: 'bug', title: 'Bug' },
+        { id: 'task', primaryType: 'task', title: 'Task' },
+      ],
+      relationships: [
+        { sourceId: 'feature', targetId: 'release', relationshipType: 'in-collection', state: 'active' },
+        { sourceId: 'bug', targetId: 'feature', relationshipType: 'contributes-to', state: 'active' },
+        { sourceId: 'task', targetId: 'feature', relationshipType: 'contributes-to', state: 'retired' },
+      ],
+    },
+  })).snapshot;
+  assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['bug', 'feature']);
+});
+
+test('release context describes predecessors and successors with timing and lag', () => {
+  const items = ['member', 'outside'].map((id) => ({ id, title: id, issueKey: id.toUpperCase() }));
+  const relationships = [
+    { sourceId: 'member', targetId: 'outside', relationshipType: 'depends-on', state: 'active', dependencyMode: 'finish-to-finish', leadLagDays: 2 },
+    { sourceId: 'outside', targetId: 'member', relationshipType: 'depends-on', state: 'active', dependencyMode: 'start-to-finish', leadLagDays: -1 },
+  ];
+  const scope = { itemIds: new Set(['member', 'outside']), boundaryIds: new Set(['outside']) };
+  assert.deepEqual(contextualDependencies({ items, relationships }, scope).get('outside'), [
+    'Predecessor to MEMBER · finish-to-finish · +2d',
+    'Successor to MEMBER · start-to-finish · -1d',
+  ]);
+});
+
+test('critical path recomputes on the selected work and excludes external, soft and non-driving links', () => {
+  const items = [
+    { id: 'a', durationDays: 3 }, { id: 'b', durationDays: 5 }, { id: 'c', durationDays: 4 },
+    { id: 'context', durationDays: 30, boundary: true }, { id: 'outside', durationDays: 20 },
+  ];
+  const edge = (id, sourceId, targetId, dependencyMode, leadLagDays = 0, hardness = 'hard-serial') => ({
+    id, sourceId, targetId, dependencyMode, leadLagDays, hardness, relationshipType: 'depends-on', state: 'active',
+  });
+  const edges = [
+    edge('start', 'b', 'a', 'start-to-start', 2),
+    edge('finish', 'c', 'b', 'finish-to-finish', 1),
+    edge('non-driving', 'c', 'a', 'start-to-finish', 1),
+    edge('context', 'a', 'context', 'finish-to-start'),
+    edge('outside', 'a', 'outside', 'finish-to-start'),
+    edge('soft', 'c', 'a', 'finish-to-start', 50, 'soft-coordination'),
+  ];
+  const result = calculateCriticalPath(items.filter((item) => item.id !== 'outside'), edges, new Set());
+  assert.deepEqual(result.summary, { durationDays: 8, itemIds: ['a', 'b', 'c'], cycleItemIds: [] });
+  assert.deepEqual([...result.edgeIds].sort(), ['finish', 'start']);
+  assert.equal(result.slackById.has('context'), false);
+  const cycle = calculateCriticalPath(items, [...edges, edge('cycle', 'a', 'c', 'finish-to-start')], new Set());
+  assert.deepEqual(cycle.summary.cycleItemIds, ['a', 'b', 'c']);
+  assert.equal(cycle.summary.itemIds.length, 0);
+});
+
+test('a release and its summary bars cannot displace the individual critical tasks', () => {
+  const items = [
+    { id: 'release', primaryType: 'release', durationDays: 45 },
+    { id: 'summary', primaryType: 'task', durationDays: 30 },
+    { id: 'build', primaryType: 'task', durationDays: 3 },
+    { id: 'verify', primaryType: 'task', durationDays: 2 },
+  ];
+  const dependency = (id, sourceId, targetId, dependencyMode) => ({
+    id, sourceId, targetId, dependencyMode, leadLagDays: 0, hardness: 'hard-serial', relationshipType: 'depends-on', state: 'active',
+  });
+  const result = calculateCriticalPath(items, [
+    dependency('release-finish', 'release', 'verify', 'finish-to-finish'),
+    dependency('summary-finish', 'summary', 'verify', 'finish-to-finish'),
+    dependency('work-sequence', 'verify', 'build', 'finish-to-start'),
+  ], new Set(['summary']));
+  assert.deepEqual(result.summary, { durationDays: 5, itemIds: ['build', 'verify'], cycleItemIds: [] });
+  assert.deepEqual([...result.edgeIds], ['work-sequence']);
 });
 
 test('milestone progress is derived from primary deliverables and ignores the stored milestone value', () => {

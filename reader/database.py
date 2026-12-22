@@ -28,6 +28,8 @@ try:
         MAX_REPORT_LOOKAHEAD_DAYS,
         MAX_RESULT_BYTES,
         MAX_TIMELINE_ITEMS,
+        MAX_MILESTONE_REPORT_ITEMS,
+        MAX_TIMELINE_RESULT_BYTES,
         MAX_TIMELINE_SELECTOR_SOURCE_ITEMS,
         MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS,
         MAX_TIMELINE_SELECTOR_TAG_CHARS,
@@ -39,6 +41,7 @@ try:
     )
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
+    from .rollup_audit import audit_rollups
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
     from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
@@ -53,6 +56,8 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
         MAX_REPORT_LOOKAHEAD_DAYS,
         MAX_RESULT_BYTES,
         MAX_TIMELINE_ITEMS,
+        MAX_MILESTONE_REPORT_ITEMS,
+        MAX_TIMELINE_RESULT_BYTES,
         MAX_TIMELINE_SELECTOR_SOURCE_ITEMS,
         MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS,
         MAX_TIMELINE_SELECTOR_TAG_CHARS,
@@ -64,6 +69,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     )
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
+    from rollup_audit import audit_rollups  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
@@ -90,6 +96,31 @@ class NativeTrackerReader:
             self._registry_override_error,
             self._registry_hash,
         ) = effective_registry(workspace_path)
+        with self._connect() as connection:
+            self._status_categories = self._read_status_categories(connection, workspace_path)
+
+    @staticmethod
+    def _read_status_categories(connection: sqlite3.Connection, workspace: str) -> dict[tuple[str, str], str]:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tracker_type_defs'").fetchone():
+            return {}
+        categories = {}
+        for tracker_type, model in connection.execute(
+            "SELECT type, model FROM tracker_type_defs WHERE workspace = ? AND deleted_at IS NULL", (workspace,)
+        ):
+            try:
+                definition = json.loads(model)
+            except (TypeError, ValueError):
+                continue
+            for field in definition.get("fields") or [] if isinstance(definition, dict) else []:
+                if not isinstance(field, dict) or field.get("name") != "status":
+                    continue
+                for option in field.get("options") or []:
+                    if not isinstance(option, dict):
+                        continue
+                    value, category = option.get("value"), option.get("category")
+                    if isinstance(value, str) and isinstance(category, str) and category.strip():
+                        categories[tracker_type, value.strip().lower()] = category.strip().lower()
+        return categories
 
     def list_comments(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_params(params)
@@ -139,6 +170,34 @@ class NativeTrackerReader:
             return self._validate_schema(connection)
 
     def timeline_snapshot(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        return self._timeline_snapshot_with_audit(params)
+
+    def _timeline_snapshot_with_audit(self, params: Mapping[str, Any], as_of: str | None = None) -> dict[str, Any]:
+        result = self._project_timeline_snapshot(params)
+        try:
+            _, findings, _ = self._workspace_rollup_findings(
+                params["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
+                self._custom_fields_max_depth,
+            )
+        except ReaderError as error:
+            if error.code != "SOURCE_LIMIT_EXCEEDED":
+                raise
+            result["validation"].append(self._finding("rollup-audit-unavailable", "warning", str(error), [], []))
+        else:
+            if params.get("launch") or params.get("selector"):
+                projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
+                findings = [finding for finding in findings if projected_ids.intersection(finding["itemIds"])]
+            result["validation"].extend(findings)
+            if "validationCounts" in result["source"]:
+                validation = result["validation"]
+                result["source"]["validationCounts"] = {
+                    "total": len(validation),
+                    **{severity: sum(finding["severity"] == severity for finding in validation)
+                       for severity in ("error", "warning", "info")},
+                }
+        return self._fit_timeline_result(result)
+
+    def _project_timeline_snapshot(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_timeline_params(params)
         self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
         self._load_registry(parsed["workspacePath"])
@@ -153,6 +212,11 @@ class NativeTrackerReader:
                 schema_discovery = self._schema_discovery(
                     parsed["workspacePath"], connection
                 )
+                relationship_count = connection.execute(
+                    """SELECT COUNT(*) FROM tracker_items WHERE workspace = ?
+                       AND deleted_at IS NULL AND archived = 0 AND type = 'timeline-link'""",
+                    (parsed["workspacePath"],),
+                ).fetchone()[0]
                 raw_link_rows = connection.execute(
                     """
                     SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
@@ -164,11 +228,11 @@ class NativeTrackerReader:
                     ORDER BY updated DESC, id ASC
                     LIMIT ?
                     """,
-                    (parsed["workspacePath"], parsed["maxItems"] + 1),
+                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS),
                 ).fetchall()
 
-                link_query_truncated = len(raw_link_rows) > parsed["maxItems"]
-                for row in raw_link_rows[: parsed["maxItems"]]:
+                link_query_truncated = relationship_count > len(raw_link_rows)
+                for row in raw_link_rows:
                     data = self._parse_data(row)
                     link_rows.append((row, self._flatten_custom_fields(data)))
 
@@ -192,15 +256,20 @@ class NativeTrackerReader:
                               AND type <> 'timeline-link'
                               AND (
                                 id IN ({placeholders})
+                                OR issue_key IN ({placeholders})
                                 OR (type = 'milestone' AND archived = 0)
                                 OR (type = 'release' AND archived = 0)
                                 OR (type = 'timeline-item' AND archived = 0)
+                                OR (archived = 0 AND CASE WHEN json_valid(data) THEN
+                                    COALESCE(json_extract(data, '$.collection'), json_extract(data, '$.customFields.collection')) IS NOT NULL
+                                    ELSE 0 END)
                               )
                             ORDER BY updated DESC, id ASC
                             LIMIT ?
                             """,
                             (
                                 parsed["workspacePath"],
+                                *ordered_endpoint_ids,
                                 *ordered_endpoint_ids,
                                 parsed["maxItems"] + 1,
                             ),
@@ -252,6 +321,11 @@ class NativeTrackerReader:
         items: list[dict[str, Any]] = []
         raw_fields_by_id: dict[str, dict[str, Any]] = {}
         source_revision: str | None = None
+        aliases: dict[str, list[str]] = {}
+        for row in rows:
+            if row["issue_key"]:
+                aliases.setdefault(row["issue_key"], []).append(row["id"])
+        link_rows = [(row, self._graph_fields(row, aliases)) for row, _ in link_rows]
 
         for _row, fields in link_rows:
             source_revision = source_revision or self._bounded_string(
@@ -259,8 +333,7 @@ class NativeTrackerReader:
             )
 
         for row in rows:
-            data = self._parse_data(row)
-            fields = self._flatten_custom_fields(data)
+            fields = self._graph_fields(row, aliases)
             source_revision = source_revision or self._bounded_string(
                 fields.get("sourceRevision"), 200
             )
@@ -297,7 +370,8 @@ class NativeTrackerReader:
         )
         source["relationshipRows"] = len(link_rows)
         source["sourceItemCount"] = len(rows)
-        source["sourceRelationshipCount"] = len(link_rows)
+        source["sourceRelationshipCount"] = relationship_count
+        source["skippedRelationshipRows"] = max(0, relationship_count - len(link_rows))
         source["endpointItems"] = len(items)
         source["milestoneRows"] = sum(item["primaryType"] == "milestone" for item in items)
         source["legacyRelationships"] = sum(edge.get("legacy") is True for edge in edges)
@@ -323,7 +397,7 @@ class NativeTrackerReader:
         result = {
             "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "items": items,
-            "milestones": [item for item in items if item["primaryType"] == "milestone"],
+            "milestones": [item for item in items if self._is_reportable_milestone(item)],
             "relationships": edges,
             "validation": validation,
             "criticalPath": critical_path,
@@ -493,7 +567,7 @@ class NativeTrackerReader:
                 "The complete selected relationship closure exceeds maxItems; no timeline file was replaced.",
                 {"discoveredItems": len(closure_ids), "maxItems": parsed["maxItems"]},
             )
-        max_edges = min(self._registry["caps"]["traverseEdgesMax"], parsed["maxItems"] * 2)
+        max_edges = MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS
         if len(candidate_edges) > max_edges:
             raise ReaderError(
                 "RESULT_LIMIT_EXCEEDED",
@@ -600,7 +674,7 @@ class NativeTrackerReader:
             "items": items,
             "milestones": [
                 item for item in items
-                if item.get("primaryType") == "milestone" and not item.get("boundary")
+                if self._is_reportable_milestone(item)
             ],
             "relationships": selected_edges,
             "validation": validation,
@@ -613,13 +687,7 @@ class NativeTrackerReader:
             },
             "source": source,
         }
-        fitted = self._fit_timeline_result(result)
-        if fitted["page"]["responseTruncated"]:
-            raise ReaderError(
-                "RESPONSE_TOO_LARGE",
-                "The complete selected timeline exceeded the safe response size; no timeline file was replaced.",
-            )
-        return fitted
+        return self._fit_timeline_result(result)
 
     def _launch_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
         # Membership pulls direct part-of-launch members of the root launch at
@@ -635,9 +703,9 @@ class NativeTrackerReader:
             "roots": [parsed["launch"]],
             "maxCustomFieldsDepth": parsed["maxCustomFieldsDepth"],
             "expand": {"relationshipTypes": relationship_types, "direction": "both", "maxDepth": 1, "edgeWhere": {"status": ["active"]}, "externalEndpointBehavior": "boundary"},
-            "limits": {"maxNodes": parsed["maxItems"], "maxEdges": min(self._registry["caps"]["traverseEdgesMax"], parsed["maxItems"] * 2)},
+            "limits": {"maxNodes": parsed["maxItems"], "maxEdges": MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS},
             "failOn": {"truncation": False, "validation": False},
-        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)))
+        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)), timeline_projection=True)
         nodes = list(graph["nodes"])
         boundary_nodes = list(graph["boundaryNodes"])
         root_ids = set(graph["query"].get("resolvedRoots", []))
@@ -674,7 +742,7 @@ class NativeTrackerReader:
         result = {
             "generatedAt": watermark["generatedAt"],
             "items": items,
-            "milestones": [item for item in items if item.get("primaryType") == "milestone" and not item.get("boundary")],
+            "milestones": [item for item in items if self._is_reportable_milestone(item)],
             "relationships": edges,
             "validation": validation,
             "criticalPath": critical_path,
@@ -1048,6 +1116,7 @@ class NativeTrackerReader:
     def traverse_graph(
         self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None,
         selected_root_ids: frozenset[str] = frozenset(),
+        timeline_projection: bool = False,
     ) -> dict[str, Any]:
         """Traverse normalized relationships from one or more bounded roots."""
         started = time.perf_counter()
@@ -1144,10 +1213,12 @@ class NativeTrackerReader:
             raise ReaderError("QUERY_INVALID", "limits is invalid.")
         max_nodes = limits.get("maxNodes", caps["traverseNodesMax"])
         max_edges = limits.get("maxEdges", caps["traverseEdgesMax"])
-        if isinstance(max_nodes, bool) or not isinstance(max_nodes, int) or not 1 <= max_nodes <= caps["traverseNodesMax"]:
-            raise ReaderError("QUERY_TOO_COMPLEX", f"maxNodes must be at most {caps['traverseNodesMax']}.")
-        if isinstance(max_edges, bool) or not isinstance(max_edges, int) or not 1 <= max_edges <= caps["traverseEdgesMax"]:
-            raise ReaderError("QUERY_TOO_COMPLEX", f"maxEdges must be at most {caps['traverseEdgesMax']}.")
+        node_cap = MAX_TIMELINE_ITEMS if timeline_projection else caps["traverseNodesMax"]
+        edge_cap = MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS if timeline_projection else caps["traverseEdgesMax"]
+        if isinstance(max_nodes, bool) or not isinstance(max_nodes, int) or not 1 <= max_nodes <= node_cap:
+            raise ReaderError("QUERY_TOO_COMPLEX", f"maxNodes must be at most {node_cap}.")
+        if isinstance(max_edges, bool) or not isinstance(max_edges, int) or not 1 <= max_edges <= edge_cap:
+            raise ReaderError("QUERY_TOO_COMPLEX", f"maxEdges must be at most {edge_cap}.")
         fail_on = expanded.get("failOn", {})
         if not isinstance(fail_on, Mapping) or set(fail_on) - {"truncation", "validation"} or not all(isinstance(value, bool) for value in fail_on.values()):
             raise ReaderError("QUERY_INVALID", "failOn is invalid.")
@@ -1532,7 +1603,7 @@ class NativeTrackerReader:
             ),
             "query": query_receipt,
         }
-        fitted = self._fit_graph_result(result)
+        fitted = result if timeline_projection else self._fit_graph_result(result)
         if fitted["page"]["truncated"] and fail_on.get("truncation", False):
             raise ReaderError("RESULT_TRUNCATED", "Traversal caps prevented a complete graph response.")
         if fitted["validation"]["state"] != "pass" and fail_on.get("validation", False):
@@ -3117,16 +3188,114 @@ class NativeTrackerReader:
                     frontier.sort(key=tie_key)
         return ordered
 
+    def validate_rollups(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        if set(params) - {"workspacePath", "asOf", "limit", "cursor"}:
+            raise ReaderError("INVALID_PARAMS", "Unsupported roll-up validation parameter.")
+        workspace = params.get("workspacePath")
+        if not isinstance(workspace, str) or not Path(workspace).is_absolute():
+            raise ReaderError("WORKSPACE_UNAVAILABLE", "Open a local tracker workspace to validate roll-ups.")
+        as_of = params.get("asOf", datetime.now(timezone.utc).date().isoformat())
+        if not isinstance(as_of, str) or self._date_string(as_of) != as_of:
+            raise ReaderError("INVALID_PARAMS", "asOf must be a calendar date in YYYY-MM-DD format.")
+        limit = params.get("limit", 100)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ReaderError("INVALID_PARAMS", "limit must be an integer from 1 through 200.")
+        cursor = params.get("cursor")
+        if cursor is not None and (not isinstance(cursor, str) or not re.fullmatch(r"[a-f0-9]{64}:[0-9]{1,7}", cursor)):
+            raise ReaderError("CURSOR_INVALID", "Use the previous validation page's nextCursor.")
+        self._load_registry(workspace)
+        self._custom_fields_max_depth = DEFAULT_CUSTOM_FIELDS_DEPTH
+        work_count, findings, items = self._workspace_rollup_findings(workspace, as_of, DEFAULT_CUSTOM_FIELDS_DEPTH)
+        items_by_id = {item["id"]: item for item in items}
+        referenced_ids = sorted({item_id for row in findings for item_id in row["itemIds"]})
+        labels = [(item_id, items_by_id[item_id]["issueKey"], items_by_id[item_id]["title"]) for item_id in referenced_ids]
+        revision = hashlib.sha256(json.dumps([workspace, as_of, work_count, findings, labels], sort_keys=True).encode()).hexdigest()
+        offset = 0
+        if cursor:
+            prior_revision, position = cursor.split(":")
+            if prior_revision != revision:
+                raise ReaderError("CURSOR_INVALID", "Tracker findings changed; run validation again for a fresh first page.")
+            offset = int(position)
+        total = len(findings)
+        errors = sum(row["severity"] == "error" for row in findings)
+        page = []
+        page_bytes = 0
+        for row in findings[offset:offset + limit]:
+            ids = row["itemIds"][:12]
+            entry = dict(row, itemIds=ids, references=[
+                {"id": item_id, "issueKey": item["issueKey"], "title": item["title"][:120]}
+                for item_id in ids if (item := items_by_id.get(item_id))
+            ])
+            page_bytes += self._json_size(entry)
+            if page_bytes > MAX_RESULT_BYTES - 1024:
+                break
+            page.append(entry)
+        return {
+            "asOf": as_of, "checkedWorkItems": work_count, "state": "fail" if errors else "warn" if total else "pass",
+            "errorCount": errors, "warningCount": total - errors, "findings": page, "revision": revision,
+            "nextCursor": f"{revision}:{offset + len(page)}" if offset + len(page) < total else None,
+        }
+
+    def _workspace_rollup_findings(self, workspace: str, as_of: str, max_depth: int):
+        self._custom_fields_max_depth = max_depth
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            self._validate_schema(connection)
+            rows = connection.execute(
+                """SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                   FROM tracker_items WHERE workspace = ? AND deleted_at IS NULL AND archived = 0
+                   ORDER BY id LIMIT 10001""",
+                (workspace,),
+            ).fetchall()
+            if len(rows) > 10000:
+                raise ReaderError("SOURCE_LIMIT_EXCEEDED", "Roll-up validation supports up to 10,000 active workspace records.")
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tracker_relationship_index'"
+            )}
+            placements = connection.execute(
+                """SELECT source_item_id, target_item_id FROM tracker_relationship_index
+                   WHERE workspace = ? AND source_field_id = 'collection' LIMIT 20001""", (workspace,),
+            ).fetchall() if "tracker_relationship_index" in tables else []
+            if len(placements) > 20000:
+                raise ReaderError("SOURCE_LIMIT_EXCEEDED", "Roll-up validation supports up to 20,000 native collection links.")
+
+        aliases: dict[str, list[str]] = {}
+        for row in rows:
+            if row["type"] != "timeline-link" and row["issue_key"]:
+                aliases.setdefault(row["issue_key"], []).append(row["id"])
+        items, links = [], []
+        fields_by_id: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            fields = self._graph_fields(row, aliases)
+            if row["type"] == "timeline-link":
+                links.append((row, fields))
+            else:
+                item = self._timeline_item(row, fields)
+                if item["primaryType"] == "release":
+                    item["dueDate"] = self._date_string(fields.get("targetDate")) or self._date_string(fields.get("dueDate"))
+                items.append(item)
+                fields_by_id[row["id"]] = fields
+        # The older writer stored single collection IDs directly on the item.
+        for item_id, fields in fields_by_id.items():
+            for field in ("primaryMilestoneId", "milestoneId", "collectionId"):
+                parent = fields.get(field)
+                if isinstance(parent, str):
+                    placements.append((item_id, parent))
+        edges, _ = self._normalized_relationships(items, fields_by_id, links)
+        work_count, findings = audit_rollups(items, edges, fields_by_id, placements, as_of)
+        return work_count, findings, items
+
     def milestone_report(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_report_params(params)
         self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
-        snapshot = self.timeline_snapshot(
+        as_of = datetime.fromtimestamp(parsed["asOfMs"] / 1000, timezone.utc)
+        snapshot = self._timeline_snapshot_with_audit(
             {
                 "workspacePath": parsed["workspacePath"],
                 "includeUnscheduled": True,
                 "maxItems": parsed["maxItems"],
                 "maxCustomFieldsDepth": parsed["maxCustomFieldsDepth"],
-            }
+            }, as_of.date().isoformat()
         )
         milestones = snapshot["milestones"]
         milestone_id = parsed.get("milestoneId")
@@ -3143,8 +3312,7 @@ class NativeTrackerReader:
                     {"milestoneId": milestone_id},
                 )
 
-        deliverables_by_milestone = self._milestone_deliverables(snapshot["items"], snapshot["relationships"])
-        as_of = datetime.fromtimestamp(parsed["asOfMs"] / 1000, timezone.utc)
+        deliverables_by_milestone, milestone_releases = self._milestone_deliverables(snapshot["items"], snapshot["relationships"])
         lookahead = as_of + timedelta(days=parsed["lookaheadDays"])
         sections: list[dict[str, Any]] = []
         risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -3169,6 +3337,7 @@ class NativeTrackerReader:
                 and not self._is_complete(item)
             ]
             relevant_ids = {milestone["id"], *deliverable_ids}
+            validation_ids = relevant_ids | milestone_releases[milestone["id"]]
             active_dependencies = [
                 edge
                 for edge in snapshot["relationships"]
@@ -3199,7 +3368,7 @@ class NativeTrackerReader:
             milestone_findings = [
                 finding
                 for finding in snapshot["validation"]
-                if relevant_ids.intersection(finding.get("itemIds", []))
+                if validation_ids.intersection(finding.get("itemIds", []))
             ]
             sections.append(
                 {
@@ -3219,17 +3388,38 @@ class NativeTrackerReader:
                 }
             )
 
-        markdown = self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"])
+        audit_counts = {}
+        for finding in snapshot["validation"]:
+            if finding["code"].startswith("rollup-"):
+                code = finding["code"]
+                audit_counts[code] = audit_counts.get(code, 0) + 1
+        audit_markdown = "\n## Workspace roll-up validation\n\n" + "".join(
+            f"- {code}: {count}\n" for code, count in sorted(audit_counts.items())
+        ) if audit_counts else ""
+        if snapshot["page"]["queryTruncated"]:
+            audit_markdown += "\nThe source projection reached its item or relationship limit. Milestone counts may be incomplete.\n"
         result = {
             "generatedAt": snapshot["generatedAt"],
             "asOf": as_of.date().isoformat(),
             "lookaheadDays": parsed["lookaheadDays"],
             "milestones": sections,
-            "markdown": markdown,
+            "markdown": self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown,
+            "validation": self._validation_block(snapshot["validation"]),
+            "page": snapshot["page"],
             "source": snapshot["source"],
         }
         if self._json_size(result) > MAX_RESULT_BYTES:
-            raise ReaderError("RESPONSE_TOO_LARGE", "The milestone report exceeded the safe response limit.")
+            keys = ("overdue", "upcoming", "activeDependencies", "blockedItems", "waitingItems", "validation")
+            for section in sections:
+                section["detailCounts"] = {key: len(section[key]) for key in keys}
+                for key in keys:
+                    section[key] = section[key][:3]
+            result["validation"]["findingCount"] = len(snapshot["validation"])
+            result["validation"]["findings"] = snapshot["validation"][:50]
+            result["detailsTruncated"] = True
+            result["markdown"] = self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown
+        if self._json_size(result) > MAX_RESULT_BYTES:
+            raise ReaderError("RESPONSE_TOO_LARGE", "The report exceeds the safe output limit even with summarized details. Run it for one milestone using milestoneId.")
         return result
 
     def _validated_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -3347,9 +3537,9 @@ class NativeTrackerReader:
         lookahead = params.get("lookaheadDays", DEFAULT_REPORT_LOOKAHEAD_DAYS)
         if isinstance(lookahead, bool) or not isinstance(lookahead, int) or not 1 <= lookahead <= MAX_REPORT_LOOKAHEAD_DAYS:
             raise ReaderError("INVALID_PARAMS", f"lookaheadDays must be an integer from 1 through {MAX_REPORT_LOOKAHEAD_DAYS}.")
-        max_items = params.get("maxItems", MAX_TIMELINE_ITEMS)
-        if isinstance(max_items, bool) or not isinstance(max_items, int) or not 1 <= max_items <= MAX_TIMELINE_ITEMS:
-            raise ReaderError("INVALID_PARAMS", f"maxItems must be an integer from 1 through {MAX_TIMELINE_ITEMS}.")
+        max_items = params.get("maxItems", MAX_MILESTONE_REPORT_ITEMS)
+        if isinstance(max_items, bool) or not isinstance(max_items, int) or not 1 <= max_items <= MAX_MILESTONE_REPORT_ITEMS:
+            raise ReaderError("INVALID_PARAMS", f"maxItems must be an integer from 1 through {MAX_MILESTONE_REPORT_ITEMS}.")
         max_custom_fields_depth = self._validated_custom_fields_depth(params)
         return {
             "workspacePath": workspace_path,
@@ -3825,7 +4015,9 @@ class NativeTrackerReader:
         return {**receipt_basis, "receiptId": receipt_id}
 
     def _is_complete(self, item: Mapping[str, Any]) -> bool:
-        return str(item.get("workflow", "")).lower() in {
+        if isinstance(item.get("isComplete"), bool):
+            return item["isComplete"]
+        return str(item.get("workflow", "")).strip().lower() in {
             str(value).lower() for value in self._registry["terminalStatuses"]
         }
 
@@ -3844,41 +4036,79 @@ class NativeTrackerReader:
         return int(average + 0.5)
 
     def _milestone_achieved(self, milestone: Mapping[str, Any]) -> bool:
-        return self._is_complete(milestone) and str(milestone.get("workflow", "")).lower() not in {"cancelled", "retired"}
+        return self._is_complete(milestone) and milestone.get("statusCategory") != "cancelled" and str(milestone.get("workflow", "")).lower() not in {"cancelled", "retired"}
 
     @staticmethod
+    def _is_reportable_milestone(item: Mapping[str, Any]) -> bool:
+        return item.get("primaryType") == "milestone" and not (
+            item.get("archived") or item.get("boundary") or item.get("milestoneKind") == "index"
+        )
+
     def _milestone_deliverables(
+        self,
         items: list[dict[str, Any]],
         edges: list[dict[str, Any]],
-    ) -> dict[str, list[dict[str, Any]]]:
-        items_by_id = {item["id"]: item for item in items}
-        milestone_ids = {
-            item["id"] for item in items if item.get("primaryType") == "milestone"
-        }
-        primary: dict[str, dict[str, dict[str, Any]]] = {milestone_id: {} for milestone_id in milestone_ids}
-        members: dict[str, dict[str, dict[str, Any]]] = {milestone_id: {} for milestone_id in milestone_ids}
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, set[str]]]:
+        items_by_id = {item["id"]: item for item in items if not item.get("archived")}
+        milestone_ids = {item_id for item_id, item in items_by_id.items()
+                         if item["primaryType"] == "milestone" and item.get("milestoneKind") != "index"}
+        release_ids = {item_id for item_id, item in items_by_id.items() if item["primaryType"] == "release"}
+        primary: dict[str, set[str]] = {item_id: set() for item_id in milestone_ids}
+        releases: dict[str, set[str]] = {item_id: set() for item_id in milestone_ids}
+        members: dict[str, set[str]] = {}
+        contributions: dict[str, set[str]] = {}
         for edge in edges:
             if edge["state"] != "active":
                 continue
-            relationship_type = edge["relationshipType"]
-            member_id, milestone_id = edge["sourceId"], edge["targetId"]
-            if relationship_type == "has-item":
-                member_id, milestone_id = milestone_id, member_id
-            member = items_by_id.get(member_id)
-            if milestone_id not in milestone_ids or not member or member.get("boundary") or member_id == milestone_id:
+            kind = edge["relationshipType"]
+            child, parent = edge["sourceId"], edge["targetId"]
+            if kind == "has-item":
+                child, parent = parent, child
+            if child == parent or child not in items_by_id or parent not in items_by_id:
                 continue
-            if relationship_type == "contributes-to" and edge.get("primaryContribution"):
-                primary[milestone_id][member_id] = member
-            if relationship_type in {"in-collection", "has-item"} and member["primaryType"] not in {"milestone", "release", "launch"}:
-                members[milestone_id][member_id] = member
-        return {milestone_id: list((primary[milestone_id] or members[milestone_id]).values()) for milestone_id in milestone_ids}
+            if kind == "contributes-to":
+                if parent in milestone_ids and edge.get("primaryContribution"):
+                    primary[parent].add(child)
+                if items_by_id[parent]["primaryType"] == "feature" and items_by_id[child]["primaryType"] in {"task", "bug", "gap", "surface-gap"}:
+                    contributions.setdefault(parent, set()).add(child)
+            if kind in {"in-collection", "has-item"}:
+                members.setdefault(parent, set()).add(child)
+                if parent in milestone_ids and child in release_ids:
+                    releases[parent].add(child)
+            if child in milestone_ids and parent in release_ids and (
+                kind in {"in-collection", "has-item"} or kind == "contributes-to" and edge.get("primaryContribution")
+            ):
+                releases[child].add(parent)
+
+        containers = {"milestone", "release", "launch"}
+        result = {}
+        for milestone_id in milestone_ids:
+            ids = primary[milestone_id] or {
+                child for child in members.get(milestone_id, set()) if items_by_id[child]["primaryType"] not in containers
+            }
+            if releases[milestone_id]:
+                ids = {child for child in ids if items_by_id[child]["primaryType"] not in containers | {"feature"}}
+                visited = set()
+                pending = list(releases[milestone_id])
+                while pending:
+                    parent = pending.pop()
+                    if parent in visited:
+                        continue
+                    visited.add(parent)
+                    for child in members.get(parent, set()) | contributions.get(parent, set()):
+                        if items_by_id[child]["primaryType"] in containers | {"feature"}:
+                            pending.append(child)
+                        else:
+                            ids.add(child)
+            result[milestone_id] = [items_by_id[child] for child in sorted(ids) if not items_by_id[child].get("boundary")]
+        return result, releases
 
     def _apply_derived_milestone_progress(
         self,
         items: list[dict[str, Any]],
         edges: list[dict[str, Any]],
     ) -> None:
-        deliverables = self._milestone_deliverables(items, edges)
+        deliverables, _ = self._milestone_deliverables(items, edges)
         for milestone in items:
             if milestone["id"] in deliverables:
                 milestone["progress"] = (
@@ -3903,7 +4133,14 @@ class NativeTrackerReader:
             progress = max(0, min(100, round(float(progress_raw), 2)))
         owner = fields.get("owner")
         owner_label = self._identity_label(owner)
-        workflow = self._bounded_string(fields.get("status"), 100)
+        status = self._bounded_string(fields.get("status"), 100)
+        workflow = status
+        status_category = getattr(self, "_status_categories", {}).get((primary_type, (status or "").strip().lower()))
+        complete = status_category in {"done", "cancelled"} if status_category else self._is_complete({"workflow": workflow})
+        tags = fields.get("tags")
+        is_index = primary_type == "milestone" and (
+            fields.get("milestoneKind") == "index" or isinstance(tags, list) and "milestone-index" in tags
+        )
         schedule_health = self._bounded_string(fields.get("scheduleHealth"), 40)
         execution_constraint = self._bounded_string(fields.get("executionConstraint"), 40)
         if workflow == "blocked":
@@ -3969,7 +4206,11 @@ class NativeTrackerReader:
             "typeTags": type_tags,
             "title": title,
             "workflow": workflow,
-            "status": workflow,
+            "status": status,
+            "isComplete": complete,
+            **({"statusCategory": status_category} if status_category else {}),
+            **({"archived": True} if row["archived"] else {}),
+            **({"milestoneKind": "index"} if is_index else {}),
             "priority": self._bounded_string(fields.get("priority"), 100),
             "ownerLabel": owner_label,
             "startDate": start_date,
@@ -4427,6 +4668,7 @@ class NativeTrackerReader:
             if edge["relationshipType"] == "depends-on"
             and edge["state"] == "active"
             and edge.get("hardness") == "hard-serial"
+            and not any(items_by_id.get(edge[end], {}).get("milestoneKind") == "index" for end in ("sourceId", "targetId"))
             and edge["sourceId"] in items_by_id
             and edge["targetId"] in items_by_id
         ]
@@ -4672,6 +4914,9 @@ class NativeTrackerReader:
             rollup(launch_id)
 
     def _derive_item_health_and_risk(self, item: dict[str, Any], today: Any) -> None:
+        if item.get("milestoneKind") == "index":
+            item.update(scheduleHealth="on-track", scheduleHealthReasons=[], riskScore=None, riskLevel="low", riskReasons=[])
+            return
         done = self._is_complete(item)
         health = item.get("scheduleHealth") if item.get("scheduleHealth") in {"on-track", "at-risk", "late"} else "on-track"
         health_reasons: list[str] = []
@@ -4950,59 +5195,17 @@ class NativeTrackerReader:
 
     def _fit_timeline_result(self, result: dict[str, Any]) -> dict[str, Any]:
         schema_discovery = result.get("source", {}).get("schemaDiscovery")
-        protect_legacy_rows = (
-            isinstance(schema_discovery, dict)
-            and schema_discovery.get("state") == "missing-with-live-rows"
-        )
-
-        def update_projection_count() -> None:
-            if not isinstance(schema_discovery, dict):
-                return
-            projected_count = sum(
-                item.get("primaryType") == "timeline-item"
-                for item in result["items"]
-            )
+        if isinstance(schema_discovery, dict):
+            projected_count = sum(item.get("primaryType") == "timeline-item" for item in result["items"])
             schema_discovery["projectedRowCount"] = projected_count
-            schema_discovery["allLiveRowsProjected"] = (
-                projected_count == int(schema_discovery.get("liveRowCount") or 0)
+            schema_discovery["allLiveRowsProjected"] = projected_count == int(schema_discovery.get("liveRowCount") or 0)
+        if self._json_size(result) > MAX_TIMELINE_RESULT_BYTES:
+            raise ReaderError(
+                "RESPONSE_TOO_LARGE",
+                "The timeline exceeds the file projection size limit. Sync one release or launch, narrow the tag/date filters, or lower maxItems. No timeline file was replaced.",
+                {"itemCount": len(result["items"]), "relationshipCount": len(result["relationships"]),
+                 "maxBytes": MAX_TIMELINE_RESULT_BYTES},
             )
-
-        update_projection_count()
-        while result["items"] and self._json_size(result) > MAX_RESULT_BYTES:
-            removable_index = len(result["items"]) - 1
-            if protect_legacy_rows:
-                removable_index = next(
-                    (
-                        index
-                        for index in range(len(result["items"]) - 1, -1, -1)
-                        if result["items"][index].get("primaryType") != "timeline-item"
-                    ),
-                    removable_index,
-                )
-            result["items"].pop(removable_index)
-            retained = {item["id"] for item in result["items"]}
-            result["milestones"] = [item for item in result["milestones"] if item["id"] in retained]
-            result["relationships"] = [
-                edge for edge in result["relationships"]
-                if edge["sourceId"] in retained and edge["targetId"] in retained
-            ]
-            retained_relationships = {edge["id"] for edge in result["relationships"]}
-            result["validation"] = [
-                finding for finding in result["validation"]
-                if all(item_id in retained for item_id in finding.get("itemIds", []))
-                and all(edge_id in retained_relationships for edge_id in finding.get("relationshipIds", []))
-            ]
-            result["criticalPath"]["itemIds"] = [
-                item_id for item_id in result["criticalPath"]["itemIds"] if item_id in retained
-            ]
-            result["criticalPath"]["cycleItemIds"] = [
-                item_id for item_id in result["criticalPath"]["cycleItemIds"] if item_id in retained
-            ]
-            result["page"]["returned"] = len(result["items"])
-            result["page"]["responseTruncated"] = True
-            update_projection_count()
-        if self._json_size(result) > MAX_RESULT_BYTES:
-            raise ReaderError("RESPONSE_TOO_LARGE", "The timeline cannot fit within the safe response limit.")
         return result
 
     def _render_milestone_markdown(
@@ -5023,6 +5226,9 @@ class NativeTrackerReader:
         for section in sections:
             milestone = section["milestone"]
             reference = milestone.get("issueKey") or milestone["id"]
+            counts = section.get("detailCounts") or {key: len(section[key]) for key in (
+                "activeDependencies", "blockedItems", "waitingItems", "overdue", "upcoming", "validation",
+            )}
             lines.extend(
                 [
                     f"## {milestone['title']} ({reference})",
@@ -5034,15 +5240,17 @@ class NativeTrackerReader:
                     f"- Target: {milestone.get('dueDate') or 'not scheduled'}",
                     f"- Progress: {section['progress']}%",
                     f"- Deliverables: {section['completeCount']} of {section['deliverableCount']} complete",
-                    f"- Active dependencies: {len(section['activeDependencies'])}",
-                    f"- Execution blocked: {len(section['blockedItems'])}",
-                    f"- Execution waiting: {len(section['waitingItems'])}",
-                    f"- Overdue: {len(section['overdue'])}",
-                    f"- Upcoming: {len(section['upcoming'])}",
-                    f"- Validation findings: {len(section['validation'])}",
+                    f"- Active dependencies: {counts['activeDependencies']}",
+                    f"- Execution blocked: {counts['blockedItems']}",
+                    f"- Execution waiting: {counts['waitingItems']}",
+                    f"- Overdue: {counts['overdue']}",
+                    f"- Upcoming: {counts['upcoming']}",
+                    f"- Validation findings: {counts['validation']}",
                     "",
                 ]
             )
+            if section.get("detailCounts"):
+                lines.extend(["Detailed lists show up to three examples each.", ""])
             for heading, entries in (("Overdue work", section["overdue"]), ("Upcoming work", section["upcoming"])):
                 if not entries:
                     continue

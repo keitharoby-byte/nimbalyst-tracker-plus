@@ -43,7 +43,8 @@ export function selectorSnapshotFailure(snapshot: UnknownRecord): SelectorSnapsh
     };
   }
   const validation = Array.isArray(snapshot.validation) ? snapshot.validation : [];
-  if (validation.some((finding) => isRecord(finding) && finding.severity === 'error')) {
+  if (validation.some((finding) => isRecord(finding) && finding.severity === 'error'
+    && !(typeof finding.code === 'string' && finding.code.startsWith('rollup-')))) {
     return {
       code: 'VALIDATION_FAILED',
       message: 'The selected timeline failed validation, so the destination was not replaced.',

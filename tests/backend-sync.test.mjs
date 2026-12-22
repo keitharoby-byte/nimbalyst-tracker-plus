@@ -93,6 +93,7 @@ test('tag selector validation normalizes deterministically and rejects ambiguous
 });
 
 test('tag selector completeness guard rejects truncation and error validation', () => {
+  assert.equal(selectorSnapshotFailure({ validation: [{ code: 'rollup-release-count', severity: 'error' }] }), null);
   assert.equal(selectorSnapshotFailure({
     page: { queryTruncated: false, responseTruncated: false },
     validation: [{ severity: 'warning' }],
@@ -108,4 +109,10 @@ test('tag selector completeness guard rejects truncation and error validation', 
     page: {},
     validation: [{ severity: 'error' }],
   })?.code, 'VALIDATION_FAILED');
+});
+
+test('rooted sync supersedes a stale release filter', () => {
+  const existing = { filters: { releases: ['previous'], completionStates: ['active'] } };
+  const { document } = prepareTimelineSync(existing, {}, { launch: 'next', includeUnscheduled: true }, 'new');
+  assert.deepEqual(document.filters, { launch: 'next', completionStates: ['active'], includeUnscheduled: true });
 });

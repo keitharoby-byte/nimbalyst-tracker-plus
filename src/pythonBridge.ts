@@ -17,7 +17,7 @@ import {
 } from './readerBundle.ts';
 
 const MAX_INPUT_LINE_BYTES = 64 * 1024;
-const MAX_OUTPUT_LINE_BYTES = 512 * 1024;
+const MAX_OUTPUT_LINE_BYTES = (12 * 1024 + 16) * 1024;
 const MIN_READER_DEADLINE_MS = 10_000;
 const MAX_READER_DEADLINE_MS = 45_000;
 
@@ -58,7 +58,9 @@ export function readerRequestDeadlineMs(
     const maxEdges = boundedInteger(limits.maxEdges, 1_000, 1_000);
     return Math.min(MAX_READER_DEADLINE_MS, 15_000 + (maxNodes * 20) + (maxEdges * 10));
   }
-  if (method === 'timeline_snapshot' || method === 'milestone_report') {
+  if (method === 'timeline_snapshot') return MAX_READER_DEADLINE_MS;
+  if (method === 'validate_rollups') return MAX_READER_DEADLINE_MS;
+  if (method === 'milestone_report') {
     return 30_000;
   }
   return MIN_READER_DEADLINE_MS;

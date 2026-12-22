@@ -1,13 +1,14 @@
 {
   "id": "com.prediclear.nimbalyst-native-tracker-comments",
   "name": "Tracker+",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Read-only tracker queries, bounded relationship traversal, and auditable timeline, risk, and milestone projections.",
   "author": "PrediClear",
   "main": "dist/index.js",
   "styles": "dist/index.css",
   "apiVersion": "1.0.0",
   "defaultEnabled": true,
+  "permissions": { "ai": true },
   "contributions": {
     "customEditors": [
       {
@@ -27,7 +28,7 @@
         "extension": ".ntimeline",
         "displayName": "Tracker Timeline",
         "icon": "view_timeline",
-        "defaultContent": "{\n  \"version\": 2,\n  \"title\": \"Tracker Timeline\",\n  \"view\": { \"mode\": \"timeline\", \"zoom\": \"week\", \"showUnscheduled\": true, \"compactRows\": true, \"fitToWidth\": true, \"summaryRows\": true },\n  \"filters\": { \"includeUnscheduled\": true, \"completionStates\": [\"active\", \"complete\"], \"scheduleHealth\": [\"on-track\", \"at-risk\", \"late\"] },\n  \"snapshot\": { \"generatedAt\": null, \"items\": [], \"milestones\": [], \"relationships\": [], \"validation\": [], \"criticalPath\": { \"durationDays\": 0, \"itemIds\": [], \"cycleItemIds\": [] }, \"page\": { \"returned\": 0 }, \"source\": {} }\n}\n"
+        "defaultContent": "{\n  \"version\": 2,\n  \"title\": \"Tracker Timeline\",\n  \"view\": { \"mode\": \"timeline\", \"zoom\": \"week\", \"showUnscheduled\": true, \"compactRows\": true, \"fitToWidth\": true, \"summaryRows\": true, \"featureSummaryRows\": true },\n  \"filters\": { \"includeUnscheduled\": true, \"completionStates\": [\"active\", \"complete\"], \"scheduleHealth\": [\"on-track\", \"at-risk\", \"late\"] },\n  \"snapshot\": { \"generatedAt\": null, \"items\": [], \"milestones\": [], \"relationships\": [], \"validation\": [], \"criticalPath\": { \"durationDays\": 0, \"itemIds\": [], \"cycleItemIds\": [] }, \"page\": { \"returned\": 0 }, \"source\": {} }\n}\n"
       }
     ],
     "backendModules": [

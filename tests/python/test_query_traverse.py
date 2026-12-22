@@ -785,6 +785,70 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertEqual(snapshot["source"]["membership"], {"memberCount": 2, "boundaryCount": 1})
         self.assertFalse(snapshot["page"]["queryTruncated"])
 
+    def test_timeline_projections_keep_more_than_500_linked_rows(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            for index in range(525):
+                item_id = f"large-{index:03d}"
+                self._insert(connection, item_id, f"BIG-{index}", "task", {
+                    "title": f"Linked work {index}", "status": "open", "tags": ["large-release"],
+                })
+                self._link(connection, f"link-{item_id}", f"LINK-{index}", item_id, "launch-1", "part-of-launch", scope_role="core")
+            connection.execute("UPDATE tracker_items SET updated = '2025-01-01' WHERE id = 'link-large-000'")
+            connection.commit()
+        for selector in ({}, {"selector": {"launchTags": ["large-release"]}}, {"launch": "RELEASE-A"}):
+            with self.subTest(selector=selector):
+                snapshot = self.reader.timeline_snapshot({"workspacePath": self.workspace, "maxItems": 700, **selector})
+                self.assertFalse(snapshot["page"]["queryTruncated"])
+                self.assertFalse(snapshot["page"]["responseTruncated"])
+                self.assertEqual(sum(row["id"].startswith("large-") for row in snapshot["items"]), 525)
+                self.assertIn("link-large-000", {edge["id"] for edge in snapshot["relationships"]})
+                self.assertGreater(self.reader._json_size(snapshot), 500 * 1024)
+
+    def test_live_rollup_audit_checks_release_feature_product_date_and_status(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            self._insert(connection, "audit-release", "AUD-1", "release", {
+                "status": "released", "dueDate": "2026-12-20", "tags": ["branch-companion"],
+            })
+            self._insert(connection, "audit-undated", "AUD-2", "release", {"status": "planned", "productLine": "MCP"})
+            self._insert(connection, "audit-feature", "AUD-3", "feature", {
+                "status": "active", "product": "Companion", "collection": "audit-release",
+            })
+            self._insert(connection, "audit-overdue", "AUD-4", "bug", {"status": "open", "product": "MCP"})
+            self._insert(connection, "audit-no-feature", "AUD-5", "task", {"status": "open", "collection": "audit-undated", "product": "MCP"})
+            self._insert(connection, "audit-multiple", "AUD-6", "task", {"status": "open", "collection": ["audit-release", "audit-undated"]})
+            self._insert(connection, "audit-complete", "AUD-7", "surface-gap", {"status": "reviewed"})
+            self._insert(connection, "audit-backlog", "AUD-8", "backlog", {"status": "parked", "collection": "audit-release"})
+            self._insert(connection, "audit-lifecycle-backlog", "AUD-9", "task", {"status": "backlog"})
+            self._link(connection, "audit-feature-link", "AUD-10", "audit-overdue", "audit-feature", "contributes-to")
+            connection.execute("CREATE TABLE IF NOT EXISTS tracker_type_defs (workspace TEXT, type TEXT, model TEXT, deleted_at TEXT)")
+            connection.execute("INSERT INTO tracker_type_defs (workspace, type, model) VALUES (?, ?, ?)", (
+                self.workspace, "surface-gap", json.dumps({"fields": [{"name": "status", "options": [{"value": "reviewed", "category": "done"}]}]}),
+            ))
+            connection.commit()
+        params = {"workspacePath": self.workspace, "asOf": "2026-12-22", "limit": 7}
+        result = self.reader.validate_rollups(params)
+        self.assertEqual(result["state"], "fail")
+        findings = result["findings"].copy()
+        while result["nextCursor"]:
+            result = self.reader.validate_rollups({**params, "cursor": result["nextCursor"]})
+            findings.extend(result["findings"])
+        by_work = {}
+        for finding in findings:
+            by_work.setdefault(finding["itemIds"][0], set()).add(finding["code"])
+        self.assertEqual(by_work["audit-overdue"], {
+            "rollup-release-overdue", "rollup-release-product", "rollup-closed-release-open-work",
+        })
+        self.assertEqual(by_work["audit-no-feature"], {"rollup-feature-missing", "rollup-release-undated"})
+        self.assertIn("rollup-release-count", by_work["audit-multiple"])
+        self.assertTrue({"audit-feature", "audit-complete", "audit-backlog", "audit-lifecycle-backlog"}.isdisjoint(by_work))
+        first = self.reader.validate_rollups(params)
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("UPDATE tracker_items SET archived = 1 WHERE id = 'audit-overdue'")
+            connection.commit()
+        with self.assertRaises(ReaderError) as raised:
+            self.reader.validate_rollups({**params, "cursor": first["nextCursor"]})
+        self.assertEqual(raised.exception.code, "CURSOR_INVALID")
+
     def test_milestone_rooted_snapshot_preserves_member_implementation_edge(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             self._insert(connection, "milestone-root", "MS-ROOT", "milestone", {
@@ -823,13 +887,51 @@ class QueryTraverseTests(unittest.TestCase):
             (relationship["sourceId"], relationship["relationshipType"], relationship["targetId"]),
             ("milestone-task", "implements", "delivery-plan"),
         )
-        self.assertFalse(any(finding["severity"] == "error" for finding in snapshot["validation"]))
+        self.assertFalse(any(finding["severity"] == "error" and not finding["code"].startswith("rollup-")
+                             for finding in snapshot["validation"]))
         receipt = snapshot["source"]["relationshipProjection"]
         self.assertTrue(receipt["reconciled"])
         self.assertEqual(
             receipt["normalizedSourceCount"],
             receipt["emittedCount"] + receipt["excludedCount"],
         )
+
+    def test_milestone_report_uses_release_members_and_live_rollup_validation(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            self._insert(connection, "report-release", "REP-1", "release", {"status": "planned", "targetDate": "2026-12-29"})
+            self._insert(connection, "report-milestone", "REP-2", "milestone", {"status": "active", "collection": "report-release"})
+            self._insert(connection, "report-index", "REP-3", "milestone", {"milestoneKind": "index", "impact": 5, "likelihood": 5})
+            self._insert(connection, "report-feature", "REP-4", "feature", {"collection": "report-release"})
+            self._insert(connection, "report-direct", "REP-5", "task", {"collection": "report-release", "status": "open", "dueDate": "2026-12-21"})
+            self._insert(connection, "report-bug", "REP-6", "bug", {"status": "delivered", "dueDate": "2026-12-19"})
+            self._insert(connection, "report-archived", "REP-7", "milestone", {"title": "Archived report milestone"})
+            self._insert(connection, "report-unplaced", "REP-8", "task", {"customFields": {"customFields": {"status": "blocked"}}})
+            self._link(connection, "report-contribution", "REP-9", "report-bug", "report-feature", "contributes-to")
+            self._link(connection, "report-evidence", "REP-10", "report-direct", "report-archived", "evidences")
+            self._link(connection, "report-index-dependency", "REP-11", "report-index", "report-direct", "depends-on", hardness="hard-serial")
+            connection.execute("UPDATE tracker_items SET archived = 1 WHERE id = 'report-archived'")
+            connection.execute("CREATE TABLE tracker_type_defs (workspace TEXT, type TEXT, model TEXT, deleted_at TEXT)")
+            connection.execute("INSERT INTO tracker_type_defs VALUES (?, ?, ?, NULL)", (
+                self.workspace, "bug", json.dumps({"fields": [{"name": "status", "options": [{"value": "delivered", "category": "done"}]}]}),
+            ))
+            connection.commit()
+        params = {"workspacePath": self.workspace}
+        report = self.reader.milestone_report({**params, "asOf": "2026-12-22"})
+        sections = {section["milestone"]["id"]: section for section in report["milestones"]}
+        self.assertTrue({"report-index", "report-archived"}.isdisjoint(sections))
+        release = sections["report-milestone"]
+        self.assertEqual((release["completeCount"], release["deliverableCount"], release["progress"]), (1, 2, 50))
+        self.assertEqual([item["id"] for item in release["overdue"]], ["report-direct"])
+        self.assertIn("rollup-work-dated-in-release", {finding["code"] for finding in release["validation"]})
+        self.assertIn("rollup-release-count", report["markdown"])
+        self.assertTrue(any(finding["code"] == "rollup-release-count" and finding["itemIds"] == ["report-unplaced"]
+                            for finding in report["validation"]["findings"]))
+        snapshot = self.reader.timeline_snapshot({**params, "includeUnscheduled": True})
+        nodes = {item["id"]: item for item in snapshot["items"]}
+        self.assertEqual(nodes["report-index"]["riskLevel"], "low")
+        self.assertEqual(nodes["report-bug"]["scheduleHealth"], "on-track")
+        blocked = self.reader.query_items({**params, "where": {"field": "status", "op": "eq", "value": "blocked"}})["nodes"]
+        self.assertEqual([(item["id"], item["status"], item["workflow"]) for item in blocked], [("report-unplaced", "blocked", "in-progress")])
 
     def test_launch_snapshot_surfaces_nested_lane_timeline_items_as_boundary(self) -> None:
         # Regression for issue #23: registered timeline-item walk steps that are
@@ -1014,7 +1116,7 @@ class QueryTraverseTests(unittest.TestCase):
                 })
         self.assertEqual(raised.exception.code, "SOURCE_LIMIT_EXCEEDED")
 
-        with patch("reader.database.MAX_RESULT_BYTES", 1_000):
+        with patch("reader.database.MAX_TIMELINE_RESULT_BYTES", 1_000):
             with self.assertRaises(ReaderError) as raised:
                 self.reader.timeline_snapshot({
                     "workspacePath": self.workspace,
@@ -1578,7 +1680,7 @@ class QueryTraverseTests(unittest.TestCase):
             "snapshot": snapshot["source"]["schemaDiscovery"],
         }))
 
-    def test_response_trimming_prioritizes_missing_schema_legacy_rows(self) -> None:
+    def test_timeline_byte_limit_returns_an_error_without_removing_rows(self) -> None:
         result = {
             "items": [
                 {
@@ -1607,17 +1709,12 @@ class QueryTraverseTests(unittest.TestCase):
                 },
             },
         }
-        with patch("reader.database.MAX_RESULT_BYTES", 2_500):
-            trimmed = self.reader._fit_timeline_result(result)
-        self.assertEqual([item["id"] for item in trimmed["items"]], ["legacy"])
-        self.assertTrue(trimmed["page"]["responseTruncated"])
-        self.assertEqual(
-            trimmed["source"]["schemaDiscovery"]["projectedRowCount"],
-            1,
-        )
-        self.assertTrue(
-            trimmed["source"]["schemaDiscovery"]["allLiveRowsProjected"],
-        )
+        with patch("reader.database.MAX_TIMELINE_RESULT_BYTES", 2_500):
+            with self.assertRaises(ReaderError) as raised:
+                self.reader._fit_timeline_result(result)
+        self.assertEqual(raised.exception.code, "RESPONSE_TOO_LARGE")
+        self.assertEqual([item["id"] for item in result["items"]], ["ordinary", "legacy"])
+        self.assertTrue(result["source"]["schemaDiscovery"]["allLiveRowsProjected"])
 
     def test_query_clause_depth_cap_is_enforced(self) -> None:
         clause: dict[str, object] = {"field": "status", "op": "eq", "value": "open"}

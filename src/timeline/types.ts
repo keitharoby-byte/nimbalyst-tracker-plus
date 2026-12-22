@@ -36,6 +36,11 @@ export interface TimelineItem {
   typeTags: string[];
   title: string;
   workflow?: string | null;
+  status?: string | null;
+  statusCategory?: string | null;
+  isComplete?: boolean;
+  archived?: boolean;
+  milestoneKind?: 'index';
   priority?: string | null;
   ownerLabel?: string | null;
   startDate?: string | null;
@@ -184,6 +189,8 @@ export interface TimelineDocument {
     compactRows: boolean;
     fitToWidth: boolean;
     summaryRows: boolean;
+    featureSummaryRows: boolean;
+    labelWidth?: number;
   };
   filters: {
     includeUnscheduled: boolean;
@@ -191,12 +198,15 @@ export interface TimelineDocument {
     scheduleHealth: ScheduleHealth[];
     from?: string;
     to?: string;
+    releases?: string[];
+    release?: string;
     launch?: string;
   };
   snapshot: TimelineSnapshot;
 }
 
 export interface MilestoneSummary {
+  validation: ValidationFinding[];
   milestone: TimelineItem;
   deliverables: TimelineItem[];
   complete: number;
