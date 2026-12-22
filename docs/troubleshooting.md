@@ -76,7 +76,7 @@ restart from page one rather than combining generations.
 
 Confirm that the extension is enabled and consent was granted for the relevant
 backend family. Main-process logs should show the read/query module registering
-four tools and the projection module registering two. Use Nimbalyst Extension
+four tools and the projection module registering three. Use Nimbalyst Extension
 Dev Tools to inspect extension status and logs; restarting Nimbalyst is not
 normally required. An in-place upgrade from the older single-module package is
 the exception: after install/reload, restart once so the host discards its

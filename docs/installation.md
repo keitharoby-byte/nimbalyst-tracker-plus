@@ -39,9 +39,9 @@ roll back, install an earlier folder. Delete old folders once nothing uses them.
 
 Tracker+ deliberately packages two backend modules. The read/query module
 registers comment orientation, predicate/saved queries, and bounded traversal
-(four tools). The projection module registers timeline sync and milestone
-report generation (two tools). This split keeps every registration within the
-supported host batch size and gives read-only calls least-privilege consent.
+(four tools). The projection module registers timeline sync, milestone report
+generation, and live roll-up validation. The separate read/query module keeps
+workspace-file permission away from comments, queries, and traversal.
 
 For agent operation after installation, use [agent-guide.md](agent-guide.md).
 It distinguishes read-only orientation, native tracker mutations, and generated

@@ -456,7 +456,8 @@ class NativeTrackerReaderTests(unittest.TestCase):
             "https://github.com/example/repo/pull/42",
         )
         self.assertEqual(result["source"]["sourceRevision"], "fixture-r7")
-        self.assertFalse(any(finding["severity"] == "error" for finding in result["validation"]))
+        self.assertFalse(any(finding["severity"] == "error" and not finding["code"].startswith("rollup-")
+                             for finding in result["validation"]))
         serialized = json.dumps(result)
         self.assertNotIn("must-not-leak", serialized)
         self.assertNotIn("Old synthetic comment", serialized)

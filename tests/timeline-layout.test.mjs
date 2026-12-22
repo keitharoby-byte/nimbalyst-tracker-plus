@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { arrowHead, containedRows, containmentParentIds, dependencyRoute, graphRoute, roundedPath, visibleContainedRows } from '../src/timeline/layout.ts';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, roundedPath, timelineSummaryRows, visibleContainedRows } from '../src/timeline/layout.ts';
 
 const item = (id, primaryType = 'task') => ({ id, primaryType, title: id });
 const edge = (sourceId, relationshipType, targetId, extra = {}) => ({
@@ -61,6 +61,59 @@ test('children of a filtered container move to the nearest visible ancestor', ()
   const parents = new Map([['task', 'milestone'], ['milestone', 'release']]);
   const rows = containedRows([item('task'), item('release', 'release')], parents);
   assert.deepEqual(rows.map((row) => [row.item.id, row.depth]), [['release', 0], ['task', 1]]);
+});
+
+test('feature contribution summaries nest tasks and bugs independently of release summaries', () => {
+  const items = [item('release', 'release'), item('feature', 'feature'), item('other', 'feature'),
+    item('task'), item('bug', 'bug'), item('ambiguous'), item('plan', 'plan')];
+  const relationships = [
+    edge('feature', 'in-collection', 'release'),
+    edge('task', 'in-collection', 'release'),
+    edge('task', 'contributes-to', 'feature'),
+    primary('bug', 'feature'),
+    edge('bug', 'contributes-to', 'other'),
+    edge('ambiguous', 'contributes-to', 'feature'),
+    edge('ambiguous', 'contributes-to', 'other'),
+    primary('plan', 'feature'),
+    edge('task', 'contributes-to', 'other', { state: 'retired' }),
+  ];
+  const parents = containmentParentIds(items, relationships);
+  assert.deepEqual(Object.fromEntries(parents), { task: 'feature', bug: 'feature', feature: 'release' });
+  const featureParents = featureContributionParentIds(items, relationships);
+  assert.deepEqual([...featureContributorCounts(items, featureParents)], [['feature', 2]]);
+  assert.deepEqual([...featureContributorCounts(items.map((item) => ({ ...item, boundary: item.id === 'bug' })), featureParents)], [['feature', 1]]);
+  assert.equal(containedRows(items, parents).find((row) => row.item.id === 'bug').depth, 2);
+  assert.deepEqual(Object.fromEntries(containmentParentIds(items, relationships, { featureSummaries: false })),
+    { task: 'release', feature: 'release' });
+  assert.deepEqual(Object.fromEntries(containmentParentIds(items, relationships, { containerSummaries: false })),
+    { task: 'feature', bug: 'feature' });
+});
+
+test('release roll-ups keep undated direct work alongside collapsible feature work', () => {
+  const release = { ...item('release', 'release'), dueDate: '2026-12-29' };
+  const direct = item('direct-task');
+  const feature = item('feature', 'feature');
+  const bug = item('feature-bug', 'bug');
+  const task = item('feature-task');
+  const items = [release, direct, feature, bug, task, item('unassigned')];
+  const relationships = [
+    edge('release', 'has-item', 'direct-task'),
+    edge('feature', 'in-collection', 'release'),
+    edge('release', 'has-item', 'feature-bug'),
+    edge('feature-bug', 'contributes-to', 'feature'),
+    edge('feature-task', 'contributes-to', 'feature'),
+  ];
+  const parents = containmentParentIds(items, relationships);
+  const rows = timelineSummaryRows(items, parents);
+  assert.deepEqual(rows.map(({ item: { id }, depth }) => [id, depth]), [
+    ['release', 0], ['direct-task', 1], ['feature', 1], ['feature-bug', 2], ['feature-task', 2],
+  ]);
+  assert.deepEqual(visibleContainedRows(rows, new Set(['feature'])).map(({ row }) => row.item.id), ['release', 'direct-task', 'feature']);
+  assert.deepEqual(visibleContainedRows(rows, new Set(['release'])).map(({ row }) => row.item.id), ['release']);
+  assert.deepEqual(timelineSummaryRows(items, containmentParentIds(items, relationships, { featureSummaries: false }))
+    .map(({ item: { id }, depth }) => [id, depth]), [['release', 0], ['direct-task', 1], ['feature-bug', 1]]);
+  assert.deepEqual(timelineSummaryRows([release, task], parents).map(({ item: { id }, depth }) => [id, depth]), [['release', 0], ['feature-task', 1]]);
+  assert.deepEqual(timelineSummaryRows([task], parents), []);
 });
 
 test('collapsed roll-ups hide their descendants and keep the surrounding rows aligned', () => {

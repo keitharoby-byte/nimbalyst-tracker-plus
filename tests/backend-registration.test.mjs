@@ -13,15 +13,16 @@ const modules = Object.fromEntries(
   manifest.contributions.backendModules.map((module) => [module.id, module]),
 );
 
-test('backend families are disjoint and cover all six stable tools', () => {
+test('backend families are disjoint and cover all seven tools', () => {
   const registered = [
     ...TOOL_NAMES_BY_FAMILY.read,
     ...TOOL_NAMES_BY_FAMILY.projection,
   ];
 
   assert.equal(TOOL_NAMES_BY_FAMILY.read.length, 4);
-  assert.equal(TOOL_NAMES_BY_FAMILY.projection.length, 2);
-  assert.equal(new Set(registered).size, 6);
+  assert.equal(TOOL_NAMES_BY_FAMILY.projection.length, 3);
+  assert.equal(new Set(registered).size, 7);
+  assert.ok(TOOL_NAMES_BY_FAMILY.projection.includes('native_tracker_validate_rollups'));
   assert.deepEqual(new Set(registered), new Set(TOOL_NAMES));
   assert.ok(TOOL_NAMES_BY_FAMILY.read.includes('native_tracker_query'));
   assert.ok(TOOL_NAMES_BY_FAMILY.read.includes('native_tracker_traverse'));

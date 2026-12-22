@@ -31,6 +31,15 @@ fields:
       type: date
       required: false
       displayInline: true
+  - name: milestoneKind
+    set:
+      type: select
+      required: false
+      options:
+        - value: delivery
+          label: Delivery milestone
+        - value: index
+          label: Index only
   - name: progress
     set:
       type: number

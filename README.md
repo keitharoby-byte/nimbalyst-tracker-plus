@@ -337,24 +337,39 @@ single edge record. A dependency describes topology; it does not set the
 source item's execution constraint to blocked.
 
 The `.ntimeline` custom editor provides Timeline, Graph, and Reports views. Its
-tracker references open live items through Nimbalyst. **Compact** reduces row
-height, while **Fit** automatically resizes the date scale
-when the editor width changes; Day, Week, or Month restores manual scaling.
-In compact mode, **Critical path** toggles a red outline on calculated path
-rows. **Summaries** (on for new files) nests each item inside the one record that
-contains it: its primary milestone, else its collection, else its launch. Use
-the chevron next to a summary to collapse or expand that group. A collapsed
-summary keeps its schedule bracket and hides its nested timeline rows.
+tracker references open live items through Nimbalyst. Use the **⋯ View
+settings** menu on the right to change date scale, row density, or critical-path
+highlighting. **Release and milestone summaries** and **Group contributing
+tasks and bugs under features** can be switched independently. Feature grouping
+uses active `contributes-to` links and prefers a unique primary feature when
+there are several. Use the chevron next to a summary to collapse or expand it.
+A collapsed summary keeps its schedule bracket and hides the nested rows.
 
 The **Releases** filter in Timeline and Graph lists Nimbalyst's built-in Release
 items alphabetically and follows the Completion filter. Check one or more
 releases to show their combined work.
-Dashed borders mark related items included for context outside the selection.
-With releases selected, a dashed dependency row identifies the predecessor or
+Tinted rows labeled **Context** mark related items outside the selection.
+With releases selected, a context row identifies the predecessor or
 successor, the linked item, and the timing mode. Select the row to see every
 dependency that brought it into the view. Critical path uses active
 hard-serial dependencies between individual items in the filtered release
 work. Roll-up bars and their dependencies stay visible as context.
+
+Use **Print / PDF** in **View settings** to print the current view.
+Choose a printer or a PDF destination in the print dialog.
+
+In **Graph → ⋯ → Run validation**, open the live roll-up audit. It checks open
+tasks, bugs, and gaps against their feature links and dated release placement.
+The audit refreshes when the desktop tracker reports changes. Agents can run the
+same read-only check with `native_tracker_validate_rollups`.
+
+Agents can export the saved view without opening the editor. After building,
+run `npm run export:timeline -- "Roadmap.ntimeline" "Roadmap.pdf" --scale 85`.
+The scale is a percentage of fit (25–100). Use `--zoom month` to compress the
+Timeline's date axis on wide schedules. Use `--mode timeline|graph|report`
+to choose a view and repeat `--release ISSUE-KEY` to override saved release
+selections. The packaged equivalent is `node dist/print/export-timeline.mjs`
+with the same arguments. It uses Chrome, Chromium, or Edge for local rendering.
 
 For a version timeline, assign the work to the native milestone or release
 through its **Collection** field or the container's **Items** list. Sync the

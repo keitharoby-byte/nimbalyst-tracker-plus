@@ -24,7 +24,7 @@ const TOOL_USAGE: Record<string, Record<string, unknown>> = {
     chooseAtMostOne: ['launch', 'selector'],
     constraints: [
       'outputPath is a workspace-relative .ntimeline file',
-      'maxItems is 1..500',
+      'maxItems is 1..2500',
       `maxCustomFieldsDepth is 1..${MAX_CUSTOM_FIELDS_DEPTH}`,
     ],
     example: { outputPath: 'Tracker Timeline.ntimeline', maxCustomFieldsDepth: DEFAULT_CUSTOM_FIELDS_DEPTH },
@@ -33,10 +33,14 @@ const TOOL_USAGE: Record<string, Record<string, unknown>> = {
     constraints: [
       'outputPath is a workspace-relative .md file',
       'lookaheadDays is 1..365',
-      'maxItems is 1..500',
+      'maxItems is 1..2500',
       `maxCustomFieldsDepth is 1..${MAX_CUSTOM_FIELDS_DEPTH}`,
     ],
     example: { outputPath: 'Milestone Report.md', lookaheadDays: 30, maxCustomFieldsDepth: DEFAULT_CUSTOM_FIELDS_DEPTH },
+  },
+  native_tracker_validate_rollups: {
+    constraints: ['limit is 1..200', 'asOf is YYYY-MM-DD', 'cursor is the previous page’s nextCursor'],
+    example: { limit: 100 },
   },
   native_tracker_query: {
     chooseExactlyOne: ['where', 'savedQuery'],

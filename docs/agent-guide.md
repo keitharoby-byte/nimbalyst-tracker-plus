@@ -83,7 +83,7 @@ the owner and give the Tracker Scribe handoff.
 
 If tools are absent, confirm that Tracker+ is enabled and consent has been
 granted for the relevant backend family. Main-process logs should show a
-four-tool read/query registration and a two-tool projection registration. Use
+four-tool read/query registration and a three-tool projection registration. Use
 the extension status and logs before considering a restart; a restart is not
 part of normal recovery.
 
@@ -808,7 +808,11 @@ Arguments:
   workspace-relative `.ntimeline` path without `..`. Its parent directory must
   already exist.
 - `includeUnscheduled` defaults to `true`.
-- `maxItems` defaults to 300 and must be from 1 through 500.
+- `maxItems` defaults to 2,500 and accepts 1 through 2,500. Relationship rows
+  are read separately, up to 5,000. Compare `source.skippedRelationshipRows`
+  and the sync truncation flag when checking global snapshot coverage.
+- Timeline snapshots have a separate 12 MiB payload budget. An oversized
+  projection returns `RESPONSE_TOO_LARGE` before replacing the saved timeline.
 - `maxCustomFieldsDepth` defaults to 128 and must be from 1 through 512. Raise
   it only to read deeper historical field envelopes; it does not expand the
   timeline graph.
@@ -885,12 +889,66 @@ missing relationship endpoints remain `orphan-endpoint` errors. Launch
 traversal includes a selected external prerequisite as a boundary node and the
 connecting edge, but does not expand through that boundary into its graph.
 
+## Export a timeline to PDF from the command line
+
+Sync the timeline first, then pass the saved file to the packaged exporter.
+The command uses Chrome, Edge, or Chromium and runs without an editor or print dialog.
+
+```powershell
+node "<Tracker+ install folder>/dist/print/export-timeline.mjs" "planning/Roadmap.ntimeline" "planning/Roadmap.pdf" --scale 85 --zoom month
+```
+
+Use `--scale` from 25 to 100 percent of the fit-to-paper size.
+Use `--zoom day|week|month` to adjust the Timeline date axis,
+`--mode timeline|graph|report` to select a view, and repeat `--release ISSUE-KEY`
+to override the saved release selection. Running the command again replaces
+the PDF at the specified output path.
+
+## `native_tracker_validate_rollups`
+
+Run this read-only audit against the current workspace's live tracker records.
+It does not use the saved timeline or its filters. The Graph view's **⋯ → Run
+validation** action uses the same audit and refreshes on desktop tracker changes.
+
+```json
+{ "limit": 100 }
+```
+
+- Checks open tasks, bugs, and gaps for one dated release, at least one active
+  `contributes-to` link to a feature, a release target that has not passed, and
+  membership in any closed release. Feature roll-ups and backlog are excluded.
+- Flags a work item with its own due date inside a dated release as a warning.
+  The work item's due date still drives its overdue indicator.
+- Uses each tracker's status categories where defined, with the registry's
+  terminal statuses as a fallback. Query `status` predicates and saved queries
+  match the stored lifecycle, including nested custom fields. The `workflow`
+  output field carries the derived workflow, such as `in-progress` on a stored
+  `blocked` record. The execution constraint carries its blocker separately.
+  Release placement follows
+  collection membership. When work has no release through its own collections,
+  the audit checks the features it contributes to for a release.
+- Compares explicit product fields or `branch-*` tags. A known mismatch is an
+  error. Missing product evidence is a warning and never an inferred match.
+- Optional `asOf` accepts `YYYY-MM-DD` and defaults to the current UTC date.
+  `limit` is 1–200. Follow `nextCursor` until it is null. If the findings change
+  while paging, restart from the first page. Counts apply to the full audit.
+- Use finding references to route fixes to the owning tracker. Rerun validation
+  after an authorized tracker edit to verify it.
+
 ## `native_tracker_generate_milestone_report`
 
 Use this for a durable Markdown status report for one milestone or all major
-milestones. Achieved milestones show 100%. Other milestones use active primary
-deliverables when present and direct collection members otherwise. Deliverable
-counts reflect the linked items' own statuses.
+milestones. Achieved milestones show 100%. A milestone linked by collection to
+a release includes the release's work, including work under features. Other
+milestones use active primary deliverables when present and direct collection
+members otherwise. The report includes workspace roll-up finding totals and
+lists findings relevant to each milestone. Use `native_tracker_validate_rollups`
+to page through the live workspace findings.
+
+Archived records are excluded from milestone scoring and deliverable counts.
+Mark an index milestone with **Index only** in `milestoneKind` after applying
+the bundled milestone patch, or add the `milestone-index` tag. Index milestones
+are excluded from milestone reporting and risk scoring.
 
 ```json
 {
@@ -911,7 +969,7 @@ Arguments:
   milestone.
 - `asOf` is an optional ISO-8601 report date and defaults to today.
 - `lookaheadDays` defaults to 30 and must be from 1 through 365.
-- `maxItems` defaults to 500 and must be from 1 through 500.
+- `maxItems` defaults to 2,500 and must be from 1 through 2,500.
 - `maxCustomFieldsDepth` defaults to 128 and must be from 1 through 512. The
   effective value is included in the report's source provenance.
 
@@ -1135,7 +1193,7 @@ Common recoveries:
   not replaced.
 - Missing tools: confirm extension enablement and consent for the relevant
   backend family, then verify the logs contain registrations of four read/query
-  tools and two projection tools.
+  tools and three projection tools.
 
 See [troubleshooting.md](troubleshooting.md) for the complete recovery list and
 [security.md](security.md) for the trust boundary.

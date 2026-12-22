@@ -6,6 +6,7 @@ import {
   TOOL_GET_WITH_COMMENTS,
   TOOL_LIST_COMMENTS,
   TOOL_MILESTONE_REPORT,
+  TOOL_VALIDATE_ROLLUPS,
   TOOL_QUERY,
   TOOL_SYNC_TIMELINE,
   TOOL_TRAVERSE,
@@ -30,13 +31,15 @@ const TIMELINE_ALLOWED_KEYS = new Set(['outputPath', 'includeUnscheduled', 'maxI
 const REPORT_ALLOWED_KEYS = new Set(['outputPath', 'milestoneId', 'asOf', 'lookaheadDays', 'maxItems', 'maxCustomFieldsDepth']);
 const QUERY_ALLOWED_KEYS = new Set(['where', 'savedQuery', 'sort', 'limit', 'cursor', 'includeArchived', 'includeRelationshipRecords', 'includeTotalCount', 'maxCustomFieldsDepth']);
 const TRAVERSE_ALLOWED_KEYS = new Set(['roots', 'membership', 'expand', 'nodeWhere', 'limits', 'failOn', 'savedQuery', 'paginate', 'cursor', 'maxCustomFieldsDepth']);
-const MAX_EXISTING_TIMELINE_BYTES = 1024 * 1024;
+const MAX_EXISTING_TIMELINE_BYTES = 32 * 1024 * 1024;
+const MAX_TIMELINE_ITEMS = 2_500;
 
 const READER_TOOL_BY_METHOD: Record<ReaderMethod, string> = {
   list_comments: TOOL_LIST_COMMENTS,
   get_with_comments: TOOL_GET_WITH_COMMENTS,
   timeline_snapshot: TOOL_SYNC_TIMELINE,
   milestone_report: TOOL_MILESTONE_REPORT,
+  validate_rollups: TOOL_VALIDATE_ROLLUPS,
   query_items: TOOL_QUERY,
   traverse_graph: TOOL_TRAVERSE,
 };
@@ -80,8 +83,9 @@ const TIMELINE_PROPERTIES = {
   },
   maxItems: {
     type: 'number',
-    description: 'Maximum tracker items to project. Defaults to 300 and is capped at 500.',
-    default: 300,
+    description: 'Maximum tracker items to project. Defaults to 2500 and is capped at 2500.',
+    default: MAX_TIMELINE_ITEMS,
+    maximum: MAX_TIMELINE_ITEMS,
   },
   from: {
     type: 'string',
@@ -147,6 +151,20 @@ const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     },
   },
   {
+    name: TOOL_VALIDATE_ROLLUPS,
+    description: 'Validate live workspace roll-ups for open tasks, bugs, and gaps. Checks unique dated release placement, product match, active contributes-to feature links, past targets, and closed releases with open work. Returns counts and paged findings. Uses current tracker records, ignores editor filters, and makes no changes.',
+    scope: 'global',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        asOf: { type: 'string', description: 'Optional YYYY-MM-DD. Defaults to the current UTC date.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
+        cursor: { type: 'string', description: 'The preceding page’s nextCursor. Restart if the findings change.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: TOOL_MILESTONE_REPORT,
     description: 'Generate a Markdown milestone report that separates workflow, schedule health, execution constraints, risk, normalized dependencies, and governance validation. The tracker database is read-only.',
     scope: 'global',
@@ -173,8 +191,8 @@ const TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         maxItems: {
           type: 'number',
-          description: 'Maximum tracker items to scan. Defaults to 500 and is capped at 500.',
-          default: 500,
+          description: 'Maximum tracker items to scan. Defaults to 2,500 and is capped at 2,500.',
+          default: 2500,
         },
         maxCustomFieldsDepth: TIMELINE_PROPERTIES.maxCustomFieldsDepth,
       },
@@ -306,13 +324,13 @@ function validatedTimelineParams(
   rejectUnknown(params, TIMELINE_ALLOWED_KEYS);
   ensureWorkspace(workspacePath);
   const includeUnscheduled = params.includeUnscheduled ?? true;
-  const maxItems = params.maxItems ?? 300;
+  const maxItems = params.maxItems ?? MAX_TIMELINE_ITEMS;
   const maxCustomFieldsDepth = validatedMaxCustomFieldsDepth(params);
   if (typeof includeUnscheduled !== 'boolean') {
     throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: 'includeUnscheduled must be a boolean.' });
   }
-  if (typeof maxItems !== 'number' || !Number.isInteger(maxItems) || maxItems < 1 || maxItems > 500) {
-    throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: 'maxItems must be an integer from 1 through 500.' });
+  if (typeof maxItems !== 'number' || !Number.isInteger(maxItems) || maxItems < 1 || maxItems > MAX_TIMELINE_ITEMS) {
+    throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: `maxItems must be an integer from 1 through ${MAX_TIMELINE_ITEMS}.` });
   }
   for (const field of ['from', 'to'] as const) {
     if (params[field] !== undefined && typeof params[field] !== 'string') {
@@ -355,13 +373,13 @@ function validatedReportParams(
   rejectUnknown(params, REPORT_ALLOWED_KEYS);
   ensureWorkspace(workspacePath);
   const lookaheadDays = params.lookaheadDays ?? 30;
-  const maxItems = params.maxItems ?? 500;
+  const maxItems = params.maxItems ?? 2500;
   const maxCustomFieldsDepth = validatedMaxCustomFieldsDepth(params);
   if (typeof lookaheadDays !== 'number' || !Number.isInteger(lookaheadDays) || lookaheadDays < 1 || lookaheadDays > 365) {
     throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: 'lookaheadDays must be an integer from 1 through 365.' });
   }
-  if (typeof maxItems !== 'number' || !Number.isInteger(maxItems) || maxItems < 1 || maxItems > 500) {
-    throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: 'maxItems must be an integer from 1 through 500.' });
+  if (typeof maxItems !== 'number' || !Number.isInteger(maxItems) || maxItems < 1 || maxItems > 2500) {
+    throw new NativeTrackerError({ code: 'INVALID_PARAMS', message: 'maxItems must be an integer from 1 through 2,500.' });
   }
   for (const field of ['milestoneId', 'asOf'] as const) {
     if (params[field] !== undefined && (typeof params[field] !== 'string' || !params[field].trim())) {
@@ -603,6 +621,9 @@ export async function activateBackend(context: BackendContext, family: BackendFa
         asOf: report.asOf,
         lookaheadDays: report.lookaheadDays,
         milestones: report.milestones,
+        validation: report.validation,
+        page: report.page,
+        detailsTruncated: report.detailsTruncated ?? false,
         markdown,
         source: report.source,
       };
@@ -621,6 +642,15 @@ export async function activateBackend(context: BackendContext, family: BackendFa
     : {
         [TOOL_SYNC_TIMELINE]: syncTimeline,
         [TOOL_MILESTONE_REPORT]: generateReport,
+        [TOOL_VALIDATE_ROLLUPS]: async (raw = {}) => {
+          try {
+            rejectUnknown(raw, new Set(['asOf', 'limit', 'cursor']));
+            ensureWorkspace(workspacePath);
+            return await callReader('validate_rollups', { ...raw, workspacePath });
+          } catch (error) {
+            return safeToolError(error, TOOL_VALIDATE_ROLLUPS);
+          }
+        },
       };
 
   return {

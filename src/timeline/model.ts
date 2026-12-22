@@ -1,3 +1,4 @@
+import { clampTimelineLabelWidth, featureContributionParentIds } from './layout.ts';
 import type {
   CompletionState,
   CriticalPathSummary,
@@ -82,7 +83,7 @@ export function emptyTimelineDocument(): TimelineDocument {
   return {
     version: 2,
     title: 'Tracker Timeline',
-    view: { mode: 'timeline', zoom: 'week', showUnscheduled: true, compactRows: true, fitToWidth: true, summaryRows: true },
+    view: { mode: 'timeline', zoom: 'week', showUnscheduled: true, compactRows: true, fitToWidth: true, summaryRows: true, featureSummaryRows: true },
     filters: {
       includeUnscheduled: true,
       completionStates: ['active', 'complete'],
@@ -134,7 +135,7 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
     ...(typeof rawSnapshot.generationId === 'string' ? { generationId: rawSnapshot.generationId } : {}),
     generatedAt: typeof rawSnapshot.generatedAt === 'string' ? rawSnapshot.generatedAt : null,
     items,
-    milestones: items.filter((item) => item.primaryType === 'milestone' && !item.boundary),
+    milestones: items.filter(isReportableMilestone),
     relationships,
     validation,
     criticalPath: {
@@ -166,6 +167,9 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       compactRows: view.compactRows !== false,
       fitToWidth: view.fitToWidth !== false,
       summaryRows: view.summaryRows !== false,
+      featureSummaryRows: view.featureSummaryRows !== false,
+      ...(typeof view.labelWidth === 'number' && Number.isFinite(view.labelWidth)
+        ? { labelWidth: clampTimelineLabelWidth(view.labelWidth) } : {}),
     },
     filters: {
       includeUnscheduled: filters.includeUnscheduled !== false,
@@ -200,7 +204,9 @@ export function deriveTimelineRange(items: TimelineItem[]): { start: number; end
 }
 
 export function isComplete(item: TimelineItem): boolean {
-  return COMPLETE_WORKFLOWS.has(String(item.workflow ?? '').toLowerCase());
+  return item.isComplete ?? (item.statusCategory
+    ? ['done', 'cancelled'].includes(item.statusCategory)
+    : COMPLETE_WORKFLOWS.has(String(item.workflow ?? '').toLowerCase()));
 }
 
 function matchesCompletion(item: TimelineItem, states: readonly CompletionState[]): boolean {
@@ -234,6 +240,8 @@ export function timelineScopeSelection(
   if (!roots.length) return { itemIds: ids, memberIds, boundaryIds, roots };
 
   const legacyLaunch = roots.find((item) => item.primaryType === 'launch');
+  const featureParents = featureContributionParentIds(snapshot.items, snapshot.relationships);
+  const itemTypes = new Map(snapshot.items.map((item) => [item.id, item.primaryType]));
   const children = new Map<string, string[]>();
   const active = snapshot.relationships.filter((edge) =>
     edge.state === 'active' && ids.has(edge.sourceId) && ids.has(edge.targetId));
@@ -241,7 +249,9 @@ export function timelineScopeSelection(
     const inverse = edge.relationshipType === 'has-item';
     const belongs = legacyLaunch
       ? edge.relationshipType === 'part-of-launch' && edge.targetId === legacyLaunch.id
-      : inverse || edge.relationshipType === 'in-collection' || (edge.relationshipType === 'contributes-to' && edge.primaryContribution);
+      : inverse || edge.relationshipType === 'in-collection' || (edge.relationshipType === 'contributes-to' && (
+        itemTypes.get(edge.targetId) === 'feature' ? featureParents.get(edge.sourceId) === edge.targetId : edge.primaryContribution
+      ));
     if (!belongs) continue;
     const parent = inverse ? edge.sourceId : edge.targetId;
     const child = inverse ? edge.targetId : edge.sourceId;
@@ -251,6 +261,16 @@ export function timelineScopeSelection(
   }
   const pending = roots.map((root) => root.id);
   const scopeIds = new Set(pending);
+  const projectedRoot = snapshot.source.rootLaunch;
+  if (legacyLaunch && typeof projectedRoot === 'string' && [legacyLaunch.id, legacyLaunch.issueKey, legacyLaunch.launchKey].includes(projectedRoot)) {
+    for (const item of snapshot.items) {
+      if (item.launchMember && !item.boundary && !scopeIds.has(item.id)) {
+        scopeIds.add(item.id);
+        memberIds.add(item.id);
+        pending.push(item.id);
+      }
+    }
+  }
   while (pending.length) {
     for (const child of children.get(pending.pop()!) ?? []) {
       if (scopeIds.has(child)) continue;
@@ -294,7 +314,8 @@ export function contextualDependencies(
 /** Recompute the reader's hard-serial schedule on the selected subgraph. */
 export function calculateCriticalPath(items: TimelineItem[], relationships: TimelineRelationship[], summaryIds: ReadonlySet<string>) {
   const durations = new Map(items
-    .filter((item) => !item.boundary && !summaryIds.has(item.id) && item.primaryType !== 'release' && item.primaryType !== 'launch')
+    .filter((item) => !item.boundary && !item.archived && item.milestoneKind !== 'index'
+      && !summaryIds.has(item.id) && item.primaryType !== 'release' && item.primaryType !== 'launch')
     .map((item) => [item.id, item.durationDays]));
   const successors = new Map<string, { id: string; target: string; offset: number }[]>();
   const indegree = new Map<string, number>();
@@ -383,39 +404,75 @@ export function derivedMilestoneProgress(deliverables: TimelineItem[]): number {
   return Math.round(total / deliverables.length);
 }
 
+function isReportableMilestone(item: TimelineItem): boolean {
+  return item.primaryType === 'milestone' && !item.archived && !item.boundary && item.milestoneKind !== 'index';
+}
+
 function milestoneDeliverables(
   items: TimelineItem[],
   relationships: TimelineRelationship[],
   milestoneId: string,
-): TimelineItem[] {
-  const itemsById = new Map(items.map((item) => [item.id, item]));
-  const primary = new Map<string, TimelineItem>();
-  const members = new Map<string, TimelineItem>();
+): { deliverables: TimelineItem[]; releaseIds: Set<string> } {
+  const itemsById = new Map(items.filter((item) => !item.boundary && !item.archived).map((item) => [item.id, item]));
+  const primary = new Set<string>();
+  const releaseIds = new Set<string>();
+  const members = new Map<string, Set<string>>();
+  const contributors = new Map<string, Set<string>>();
+  const containers = new Set(['milestone', 'release', 'launch']);
+  const addMember = (index: Map<string, Set<string>>, parent: string, child: string) => {
+    const children = index.get(parent) ?? new Set<string>();
+    children.add(child);
+    index.set(parent, children);
+  };
   for (const edge of relationships) {
     if (edge.state !== 'active') continue;
     const inverse = edge.relationshipType === 'has-item';
-    if ((inverse ? edge.sourceId : edge.targetId) !== milestoneId) continue;
-    const item = itemsById.get(inverse ? edge.targetId : edge.sourceId);
-    if (!item || item.boundary || item.id === milestoneId) continue;
-    if (edge.relationshipType === 'contributes-to' && edge.primaryContribution) primary.set(item.id, item);
-    if ((inverse || edge.relationshipType === 'in-collection')
-      && !['milestone', 'release', 'launch'].includes(item.primaryType)) members.set(item.id, item);
+    const child = itemsById.get(inverse ? edge.targetId : edge.sourceId);
+    const parent = itemsById.get(inverse ? edge.sourceId : edge.targetId);
+    if (!child || !parent || child.id === parent.id) continue;
+    const isMember = inverse || edge.relationshipType === 'in-collection';
+    const isPrimary = edge.relationshipType === 'contributes-to' && edge.primaryContribution;
+    if (isPrimary && parent.id === milestoneId) primary.add(child.id);
+    if (isMember) {
+      addMember(members, parent.id, child.id);
+      if (parent.id === milestoneId && child.primaryType === 'release') releaseIds.add(child.id);
+    }
+    if ((isMember || isPrimary) && child.id === milestoneId && parent.primaryType === 'release') releaseIds.add(parent.id);
+    if (edge.relationshipType === 'contributes-to' && parent.primaryType === 'feature'
+      && ['task', 'bug', 'gap', 'surface-gap'].includes(child.primaryType)) addMember(contributors, parent.id, child.id);
   }
-  return [...(primary.size ? primary : members).values()];
+  const ids = primary.size ? primary : new Set([...(members.get(milestoneId) ?? [])]
+    .filter((id) => !containers.has(itemsById.get(id)!.primaryType)));
+  if (releaseIds.size) {
+    const isContainer = (id: string) => containers.has(itemsById.get(id)!.primaryType) || itemsById.get(id)!.primaryType === 'feature';
+    for (const id of ids) if (isContainer(id)) ids.delete(id);
+    const visited = new Set<string>();
+    const pending = [...releaseIds];
+    while (pending.length) {
+      const parent = pending.pop()!;
+      if (visited.has(parent)) continue;
+      visited.add(parent);
+      for (const child of [...(members.get(parent) ?? []), ...(contributors.get(parent) ?? [])]) {
+        if (isContainer(child)) pending.push(child);
+        else ids.add(child);
+      }
+    }
+  }
+  return { deliverables: [...ids].map((id) => itemsById.get(id)!), releaseIds };
 }
 
 function milestoneAchieved(milestone: TimelineItem): boolean {
-  return isComplete(milestone) && !CANCELLED_WORKFLOWS.has(String(milestone.workflow ?? '').toLowerCase());
+  return isComplete(milestone) && milestone.statusCategory !== 'cancelled' && !CANCELLED_WORKFLOWS.has(String(milestone.workflow ?? '').toLowerCase());
 }
 
 function applyDerivedMilestoneProgress(
   items: TimelineItem[],
   relationships: TimelineRelationship[],
 ): void {
-  for (const milestone of items.filter((item) => item.primaryType === 'milestone' && !item.boundary)) {
+  for (const milestone of items.filter(isReportableMilestone)) {
     milestone.progress = milestoneAchieved(milestone)
       ? 100
-      : derivedMilestoneProgress(milestoneDeliverables(items, relationships, milestone.id));
+      : derivedMilestoneProgress(milestoneDeliverables(items, relationships, milestone.id).deliverables);
   }
 }
 
@@ -444,13 +501,14 @@ export function relationshipLabel(edge: TimelineRelationship, inverse = false): 
 export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date()): MilestoneSummary[] {
   const today = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / DAY_MS);
   return snapshot.milestones.map((milestone) => {
-    const deliverables = milestoneDeliverables(snapshot.items, snapshot.relationships, milestone.id);
+    const { deliverables, releaseIds } = milestoneDeliverables(snapshot.items, snapshot.relationships, milestone.id);
     const complete = deliverables.filter(isComplete).length;
     const overdue = deliverables.filter((item) => {
       const due = dayNumber(item.forecastDate ?? item.dueDate);
       return due !== null && due < today && !isComplete(item);
     });
     const relevant = new Set([milestone.id, ...deliverables.map((item) => item.id)]);
+    const validationIds = new Set([...relevant, ...releaseIds]);
     const activeDependencies = snapshot.relationships.filter((edge) =>
       edge.relationshipType === 'depends-on'
       && edge.state === 'active'
@@ -475,6 +533,7 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
       scheduleHealth,
       progress,
       riskLevel,
+      validation: snapshot.validation.filter((finding) => finding.itemIds.some((id) => validationIds.has(id))),
     };
   });
 }
@@ -492,6 +551,11 @@ function parseItem(raw: unknown): TimelineItem | null {
     typeTags: stringArray(raw.typeTags).length ? stringArray(raw.typeTags) : [raw.primaryType],
     title: raw.title,
     workflow: legacyBlocked || legacyAtRisk ? 'in-progress' : workflow,
+    status: stringValue(raw.status),
+    statusCategory: stringValue(raw.statusCategory),
+    isComplete: typeof raw.isComplete === 'boolean' ? raw.isComplete : undefined,
+    archived: raw.archived === true,
+    milestoneKind: raw.milestoneKind === 'index' ? 'index' : undefined,
     priority: stringValue(raw.priority),
     ownerLabel: stringValue(raw.ownerLabel),
     startDate: stringValue(raw.startDate),

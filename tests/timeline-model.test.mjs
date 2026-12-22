@@ -68,6 +68,17 @@ test('completion and schedule filters compose and pull request references stay s
   assert.deepEqual(legacy.filters.scheduleHealth, ['on-track', 'at-risk', 'late']);
 });
 
+test('saved title widths round-trip and stay within the resize bounds', () => {
+  const parseWidth = (labelWidth) => parseTimelineDocument(JSON.stringify({
+    version: 2, view: { labelWidth }, snapshot: { items: [] },
+  })).view.labelWidth;
+  assert.equal(parseWidth(468), 468);
+  assert.equal(parseWidth(30), 220);
+  assert.equal(parseWidth(5000), 1000);
+  assert.equal(parseWidth('468'), undefined);
+  assert.equal(parseWidth(), undefined);
+});
+
 test('launch filter keeps explicit members and marks one-hop context as boundary', () => {
   const document = parseTimelineDocument(JSON.stringify({
     version: 2,
@@ -89,6 +100,17 @@ test('launch filter keeps explicit members and marks one-hop context as boundary
   assert.deepEqual([...selection.itemIds].sort(), ['boundary', 'launch', 'member']);
   assert.deepEqual([...selection.memberIds], ['member']);
   assert.deepEqual([...selection.boundaryIds], ['boundary']);
+});
+
+test('a rooted launch uses the stored member list even without membership edges', () => {
+  const document = parseTimelineDocument(JSON.stringify({ version: 2, filters: { launch: 'LAUNCH-1' }, snapshot: {
+    source: { rootLaunch: 'LAUNCH-1' }, items: [
+      { id: 'launch', issueKey: 'LAUNCH-1', title: 'Launch', primaryType: 'launch' },
+      { id: 'member', title: 'Member', primaryType: 'task', launchMember: true },
+      { id: 'outside', title: 'Outside', primaryType: 'task', boundary: true },
+    ],
+  } }));
+  assert.deepEqual([...timelineScopeSelection(document.snapshot, document.filters).memberIds], ['member']);
 });
 
 test('release filter follows native collection membership through nested milestones', () => {
@@ -156,6 +178,26 @@ test('the Release checklist and its selection follow the Completion filter', () 
   assert.deepEqual(timelineScopeSelection(snapshot, { ...selected, completionStates: ['active'] }).roots.map((item) => item.id), ['open']);
   assert.deepEqual(timelineScopeSelection(snapshot, { ...selected, completionStates: ['complete'] }).roots.map((item) => item.id), ['done']);
   assert.equal(timelineScopeSelection(snapshot, { releases: ['done'], completionStates: ['active'] }).itemIds.size, 3);
+});
+
+test('release scope includes tasks and bugs that contribute to a member feature', () => {
+  const snapshot = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: {
+      items: [
+        { id: 'release', primaryType: 'release', title: 'Release' },
+        { id: 'feature', primaryType: 'feature', title: 'Feature' },
+        { id: 'bug', primaryType: 'bug', title: 'Bug' },
+        { id: 'task', primaryType: 'task', title: 'Task' },
+      ],
+      relationships: [
+        { sourceId: 'feature', targetId: 'release', relationshipType: 'in-collection', state: 'active' },
+        { sourceId: 'bug', targetId: 'feature', relationshipType: 'contributes-to', state: 'active' },
+        { sourceId: 'task', targetId: 'feature', relationshipType: 'contributes-to', state: 'retired' },
+      ],
+    },
+  })).snapshot;
+  assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['bug', 'feature']);
 });
 
 test('release context describes predecessors and successors with timing and lag', () => {

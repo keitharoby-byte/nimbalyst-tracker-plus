@@ -63,6 +63,8 @@ def handle(request: Any, reader: NativeTrackerReader) -> dict[str, Any]:
         result = reader.timeline_snapshot(params)
     elif method == "milestone_report":
         result = reader.milestone_report(params)
+    elif method == "validate_rollups":
+        result = reader.validate_rollups(params)
     elif method == "query_items":
         result = reader.query_items(params)
     elif method == "traverse_graph":
