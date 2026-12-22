@@ -346,6 +346,15 @@ contains it: its primary milestone, else its collection, else its launch. Use
 the chevron next to a summary to collapse or expand that group. A collapsed
 summary keeps its schedule bracket and hides its nested timeline rows.
 
+The **Releases** filter in Timeline and Graph lists Nimbalyst's built-in Release
+items alphabetically and follows the Completion filter. Check one or more
+releases to show their combined work.
+Dashed borders mark related items included for context outside the selection.
+With releases selected, a dashed dependency row identifies the predecessor or
+successor, the linked item, and the timing mode. Select the row to see every
+dependency that brought it into the view. Critical path is recalculated from
+active hard-serial dependencies within the filtered release work.
+
 For a version timeline, assign the work to the native milestone or release
 through its **Collection** field or the container's **Items** list. Sync the
 timeline again so the snapshot includes those links. A version tag selects

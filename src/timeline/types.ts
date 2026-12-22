@@ -191,6 +191,8 @@ export interface TimelineDocument {
     scheduleHealth: ScheduleHealth[];
     from?: string;
     to?: string;
+    releases?: string[];
+    release?: string;
     launch?: string;
   };
   snapshot: TimelineSnapshot;

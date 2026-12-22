@@ -1,5 +1,6 @@
 import type {
   CompletionState,
+  CriticalPathSummary,
   DependencyMode,
   ExecutionConstraint,
   MilestoneSummary,
@@ -172,6 +173,8 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       scheduleHealth: enumArray(filters.scheduleHealth, SCHEDULE_HEALTH, ['on-track', 'at-risk', 'late']),
       ...(typeof filters.from === 'string' ? { from: filters.from } : {}),
       ...(typeof filters.to === 'string' ? { to: filters.to } : {}),
+      ...(Array.isArray(filters.releases) ? { releases: stringArray(filters.releases) } : {}),
+      ...(typeof filters.release === 'string' ? { release: filters.release } : {}),
       ...(typeof filters.launch === 'string' ? { launch: filters.launch } : {}),
     },
     snapshot,
@@ -200,31 +203,149 @@ export function isComplete(item: TimelineItem): boolean {
   return COMPLETE_WORKFLOWS.has(String(item.workflow ?? '').toLowerCase());
 }
 
+function matchesCompletion(item: TimelineItem, states: readonly CompletionState[]): boolean {
+  return states.includes(isComplete(item) ? 'complete' : 'active');
+}
+
 export function itemMatchesFilters(item: TimelineItem, filters: TimelineDocument['filters']): boolean {
-  const completionState: CompletionState = isComplete(item) ? 'complete' : 'active';
-  return filters.completionStates.includes(completionState)
+  return matchesCompletion(item, filters.completionStates)
     && filters.scheduleHealth.includes(item.scheduleHealth);
 }
 
-export function launchFilterSelection(
+export function releaseFilterOptions(items: TimelineItem[], completionStates: readonly CompletionState[]): TimelineItem[] {
+  return items.filter((item) => item.primaryType === 'release' && matchesCompletion(item, completionStates))
+    .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }) || a.id.localeCompare(b.id));
+}
+
+export function timelineScopeSelection(
   snapshot: TimelineSnapshot,
-  launch: string | undefined,
-): { itemIds: Set<string>; memberIds: Set<string>; boundaryIds: Set<string>; rootId: string | null } {
-  if (!launch) {
-    return { itemIds: new Set(snapshot.items.map((item) => item.id)), memberIds: new Set(), boundaryIds: new Set(), rootId: null };
-  }
-  const root = snapshot.items.find((item) => item.primaryType === 'launch' && [item.id, item.issueKey, item.launchKey].includes(launch));
-  if (!root) return { itemIds: new Set(), memberIds: new Set(), boundaryIds: new Set(), rootId: null };
-  const memberships = snapshot.relationships.filter((edge) => edge.relationshipType === 'part-of-launch' && edge.state === 'active' && edge.targetId === root.id);
-  const memberIds = new Set(memberships.map((edge) => edge.sourceId));
-  const scopeIds = new Set([root.id, ...memberIds]);
+  { releases, release, launch, completionStates = ['active', 'complete'] }: Partial<Pick<TimelineDocument['filters'], 'releases' | 'release' | 'launch' | 'completionStates'>>,
+): { itemIds: Set<string>; memberIds: Set<string>; boundaryIds: Set<string>; roots: TimelineItem[] } {
+  const ids = new Set(snapshot.items.map((item) => item.id));
+  const memberIds = new Set<string>();
   const boundaryIds = new Set<string>();
-  for (const edge of snapshot.relationships) {
-    if (edge.state !== 'active' || edge.relationshipType === 'part-of-launch') continue;
+  const releaseRefs = new Set(releases ?? [release || launch]);
+  const roots = releaseFilterOptions(snapshot.items, completionStates).filter((item) =>
+    releaseRefs.has(item.id) || (item.issueKey != null && releaseRefs.has(item.issueKey)));
+  if (!roots.length && !releases && !release && launch) {
+    const legacy = snapshot.items.find((item) => item.primaryType === 'launch' && [item.id, item.issueKey, item.launchKey].includes(launch));
+    if (legacy) roots.push(legacy);
+  }
+  if (!roots.length) return { itemIds: ids, memberIds, boundaryIds, roots };
+
+  const legacyLaunch = roots.find((item) => item.primaryType === 'launch');
+  const children = new Map<string, string[]>();
+  const active = snapshot.relationships.filter((edge) =>
+    edge.state === 'active' && ids.has(edge.sourceId) && ids.has(edge.targetId));
+  for (const edge of active) {
+    const inverse = edge.relationshipType === 'has-item';
+    const belongs = legacyLaunch
+      ? edge.relationshipType === 'part-of-launch' && edge.targetId === legacyLaunch.id
+      : inverse || edge.relationshipType === 'in-collection' || (edge.relationshipType === 'contributes-to' && edge.primaryContribution);
+    if (!belongs) continue;
+    const parent = inverse ? edge.sourceId : edge.targetId;
+    const child = inverse ? edge.targetId : edge.sourceId;
+    const members = children.get(parent) ?? [];
+    members.push(child);
+    children.set(parent, members);
+  }
+  const pending = roots.map((root) => root.id);
+  const scopeIds = new Set(pending);
+  while (pending.length) {
+    for (const child of children.get(pending.pop()!) ?? []) {
+      if (scopeIds.has(child)) continue;
+      scopeIds.add(child);
+      memberIds.add(child);
+      pending.push(child);
+    }
+  }
+  for (const edge of active) {
+    if (legacyLaunch ? edge.relationshipType === 'part-of-launch' : edge.relationshipType !== 'depends-on') continue;
     if (scopeIds.has(edge.sourceId) && !scopeIds.has(edge.targetId)) boundaryIds.add(edge.targetId);
     if (scopeIds.has(edge.targetId) && !scopeIds.has(edge.sourceId)) boundaryIds.add(edge.sourceId);
   }
-  return { itemIds: new Set([...scopeIds, ...boundaryIds]), memberIds, boundaryIds, rootId: root.id };
+  return { itemIds: new Set([...scopeIds, ...boundaryIds]), memberIds, boundaryIds, roots };
+}
+
+export function contextualDependencies(
+  snapshot: TimelineSnapshot,
+  scope: Pick<ReturnType<typeof timelineScopeSelection>, 'itemIds' | 'boundaryIds'>,
+): Map<string, string[]> {
+  const items = new Map(snapshot.items.map((item) => [item.id, item]));
+  const descriptions = new Map<string, string[]>();
+  for (const edge of snapshot.relationships) {
+    if (edge.state !== 'active' || edge.relationshipType !== 'depends-on') continue;
+    const predecessor = scope.boundaryIds.has(edge.targetId);
+    const contextId = predecessor ? edge.targetId : edge.sourceId;
+    const memberId = predecessor ? edge.sourceId : edge.targetId;
+    const member = items.get(memberId);
+    if (!scope.boundaryIds.has(contextId) || scope.boundaryIds.has(memberId) || !scope.itemIds.has(memberId) || !member) continue;
+    const mode = edge.dependencyMode ?? 'finish-to-start';
+    const lag = edge.leadLagDays ? ` · ${edge.leadLagDays > 0 ? '+' : ''}${edge.leadLagDays}d` : '';
+    const description = `${predecessor ? 'Predecessor to' : 'Successor to'} ${member.issueKey || member.title} · ${mode}${lag}`;
+    const entries = descriptions.get(contextId) ?? [];
+    if (!entries.includes(description)) entries.push(description);
+    descriptions.set(contextId, entries);
+  }
+  for (const entries of descriptions.values()) entries.sort();
+  return descriptions;
+}
+
+/** Recompute the reader's hard-serial schedule on the selected subgraph. */
+export function calculateCriticalPath(items: TimelineItem[], relationships: TimelineRelationship[]) {
+  const durations = new Map(items.filter((item) => !item.boundary).map((item) => [item.id, item.durationDays]));
+  const successors = new Map<string, { id: string; target: string; offset: number }[]>();
+  const indegree = new Map<string, number>();
+  for (const edge of relationships) {
+    if (edge.relationshipType !== 'depends-on' || edge.state !== 'active' || edge.hardness !== 'hard-serial') continue;
+    const predecessor = durations.get(edge.targetId);
+    const successor = durations.get(edge.sourceId);
+    if (predecessor === undefined || successor === undefined) continue;
+    const lag = edge.leadLagDays;
+    const offsets = {
+      'finish-to-start': predecessor + lag,
+      'start-to-start': lag,
+      'finish-to-finish': predecessor - successor + lag,
+      'start-to-finish': -successor + lag,
+    };
+    const outgoing = successors.get(edge.targetId) ?? [];
+    outgoing.push({ id: edge.id, target: edge.sourceId, offset: offsets[edge.dependencyMode ?? 'finish-to-start'] });
+    successors.set(edge.targetId, outgoing);
+    indegree.set(edge.targetId, indegree.get(edge.targetId) ?? 0);
+    indegree.set(edge.sourceId, (indegree.get(edge.sourceId) ?? 0) + 1);
+  }
+
+  const order = [...indegree].filter(([, degree]) => degree === 0).map(([id]) => id);
+  const earliest = new Map([...indegree.keys()].map((id) => [id, 0]));
+  for (const id of order) {
+    for (const edge of successors.get(id) ?? []) {
+      earliest.set(edge.target, Math.max(earliest.get(edge.target)!, earliest.get(id)! + edge.offset));
+      const degree = indegree.get(edge.target)! - 1;
+      indegree.set(edge.target, degree);
+      if (degree === 0) order.push(edge.target);
+    }
+  }
+
+  const summary: CriticalPathSummary = { durationDays: 0, itemIds: [], cycleItemIds: [...indegree].filter(([, degree]) => degree > 0).map(([id]) => id).sort() };
+  const slackById = new Map<string, number>();
+  const edgeIds = new Set<string>();
+  if (!order.length || summary.cycleItemIds.length) return { summary, slackById, edgeIds };
+
+  const duration = order.reduce((longest, id) => Math.max(longest, earliest.get(id)! + durations.get(id)!), 0);
+  const latest = new Map<string, number>();
+  for (const id of order.reverse()) {
+    const start = (successors.get(id) ?? []).reduce((limit, edge) => Math.min(limit, latest.get(edge.target)! - edge.offset), duration - durations.get(id)!);
+    latest.set(id, start);
+    slackById.set(id, Math.max(0, Math.round((start - earliest.get(id)!) * 100) / 100));
+  }
+  summary.durationDays = Math.round(duration * 100) / 100;
+  summary.itemIds = [...slackById].filter(([, slack]) => slack === 0).map(([id]) => id).sort();
+  for (const id of summary.itemIds) {
+    for (const edge of successors.get(id) ?? []) {
+      if (slackById.get(edge.target) === 0 && Math.abs(earliest.get(edge.target)! - earliest.get(id)! - edge.offset) < 0.005) edgeIds.add(edge.id);
+    }
+  }
+  return { summary, slackById, edgeIds };
 }
 
 export function pullRequestReference(item: TimelineItem): { number: number | null; url: string | null } {
