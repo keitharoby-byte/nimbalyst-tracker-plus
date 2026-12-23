@@ -1,8 +1,9 @@
-"""Factory roll-up validation over the current workspace tracker graph."""
+"""Roll-up validation over the current workspace tracker graph."""
 
 from collections import defaultdict
 
 WORK_TYPES = {"task", "bug", "surface-gap", "gap"}
+NO_RELEASE_EXCEPTION = "rollup-no-release-exception"
 
 def product_keys(fields):
     def normalize(value):
@@ -16,7 +17,7 @@ def product_keys(fields):
     return explicit or branches
 
 
-def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of):
+def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy):
     by_id = {item["id"]: item for item in items}
     collections = defaultdict(set)
     contributing_features = defaultdict(set)
@@ -40,13 +41,13 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of):
     def releases_above(start_ids):
         seen = set()
         frontier = set(start_ids)
+        releases = set()
         while frontier:
-            releases = {item_id for item_id in frontier if by_id[item_id]["primaryType"] == "release"}
-            if releases:
-                return releases
+            found = {item_id for item_id in frontier if by_id[item_id]["primaryType"] == "release"}
+            releases.update(found)
             seen.update(frontier)
-            frontier = set().union(*(collections[item_id] for item_id in frontier)) - seen
-        return set()
+            frontier = set().union(*(collections[item_id] for item_id in frontier - found)) - seen
+        return releases
 
     def label(item_id):
         item = by_id[item_id]
@@ -58,6 +59,23 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of):
         findings.append({"code": code, "severity": severity, "message": message, "itemIds": ids, "relationshipIds": []})
 
     release_members = defaultdict(list)
+    milestone_refs = defaultdict(set)
+    for item in items:
+        if item["primaryType"] == "milestone" and item.get("milestoneKind") != "index":
+            for ref in (item["id"], item.get("issueKey"), item["title"]):
+                if ref:
+                    milestone_refs[ref].add(item["id"])
+    allowed_milestones = set()
+    for ref in policy.get("directWorkMilestones", []):
+        matches = milestone_refs[ref]
+        if len(matches) > 1:
+            finding("rollup-policy-milestone-ambiguous",
+                    f"rollupPolicy.directWorkMilestones entry {ref!r} matches multiple milestones. Use a unique issue key or ID.",
+                    [], "warning")
+        else:
+            allowed_milestones.update(matches)
+    release_work_tag = policy.get("releaseWorkTag", "release-work").strip().casefold()
+    no_release_field = policy.get("noReleaseReasonField", "noReleaseReason")
     products = {item["id"]: product_keys(fields_by_id[item["id"]]) for item in items}
     work_count = 0
     for work in items:
@@ -66,12 +84,27 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of):
         if work["primaryType"] not in WORK_TYPES or "backlog" in work["typeTags"] or status == "backlog" or work["isComplete"]:
             continue
         work_count += 1
+        fields = fields_by_id[work_id]
         features = contributing_features[work_id]
-        if not features:
+        direct_parents = collections[work_id]
+        in_release_directly = any(by_id[parent]["primaryType"] == "release" for parent in direct_parents)
+        release_work = any(tag.strip().casefold() == release_work_tag for tag in work.get("tags", []))
+        if not features and not (release_work and in_release_directly):
             finding("rollup-feature-missing", "Open work needs an active contributes-to link to a feature.", [work_id])
-        releases = sorted(releases_above(collections[work_id]) or releases_above(features))
-        if len(releases) != 1:
-            finding("rollup-release-count", f"Open work needs exactly one release. Found {len(releases)}.", [work_id, *releases])
+        releases = sorted(releases_above(direct_parents) or releases_above(features))
+        reason = fields.get(no_release_field)
+        if not releases and isinstance(reason, str) and reason.strip():
+            finding(NO_RELEASE_EXCEPTION, f"No release by design: {reason.strip()[:500]}", [work_id], "info")
+        elif len(releases) != 1 and (releases or not direct_parents.intersection(allowed_milestones)):
+            message = f"Open work needs exactly one release. Found {len(releases)}."
+            if not releases and no_release_field in fields:
+                message += " A no-release exception requires a reason."
+            finding("rollup-release-count", message, [work_id, *releases])
+        if len(releases) == 1 and not any(work.get(field) for field in ("startDate", "dueDate", "forecastDate")):
+            release = by_id[releases[0]]
+            if release.get("dueDate"):
+                work["inheritedTarget"] = {"date": release["dueDate"], "releaseId": release["id"],
+                                           "releaseTitle": release["title"]}
         for release_id in releases:
             release = by_id[release_id]
             release_members[release_id].append(work_id)
@@ -93,5 +126,6 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of):
         if by_id[release_id]["isComplete"]:
             for work_id in sorted(members):
                 finding("rollup-closed-release-open-work", f"Closed release {label(release_id)} still contains open work.", [work_id, release_id])
-    findings.sort(key=lambda row: (row["severity"] != "error", row["code"], row["itemIds"]))
+    severity_order = {"error": 0, "warning": 1, "info": 2}
+    findings.sort(key=lambda row: (severity_order[row["severity"]], row["code"], row["itemIds"]))
     return work_count, findings

@@ -46,6 +46,7 @@ export interface TimelineItem {
   startDate?: string | null;
   dueDate?: string | null;
   forecastDate?: string | null;
+  inheritedTarget?: { date: string; releaseId: string; releaseTitle: string };
   progress?: number | null;
   scheduleHealth: ScheduleHealth;
   scheduleHealthReasons: string[];

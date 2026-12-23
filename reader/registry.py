@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 LOCKED_OVERRIDE_KEYS = {"relationshipTypes", "scopeRoles", "executableTypes", "caps", "version"}
 OVERRIDABLE_KEYS = {
     "terminalStatuses", "roles", "dispatchPolicy", "dispatchEvidence",
-    "dispatchPosture",
+    "dispatchPosture", "rollupPolicy",
 }
 BUNDLE_MANIFEST = "bundle-manifest.json"
 BUNDLE_FORMAT_VERSION = 1
@@ -459,6 +459,29 @@ def _validate_override(value: Any, relationship_types: set[str]) -> None:
         raise ValueError("override dispatchEvidence is invalid")
 
 
+def _read_rollup_policy(raw: Any) -> tuple[dict[str, Any], list[str]]:
+    if not isinstance(raw, dict):
+        return {}, ["rollupPolicy must be an object and was ignored."]
+    policy = {}
+    errors = []
+    for key, value in raw.items():
+        if key == "releaseWorkTag" and isinstance(value, str) and 1 <= len(value.strip()) <= 100:
+            policy[key] = value.strip()
+        elif key == "noReleaseReasonField" and isinstance(value, str) and FIELD_NAME.fullmatch(value):
+            policy[key] = value
+        elif key == "directWorkMilestones" and isinstance(value, list) and len(value) <= 100:
+            refs = []
+            for index, ref in enumerate(value):
+                if isinstance(ref, str) and 1 <= len(ref.strip()) <= 500:
+                    refs.append(ref.strip())
+                else:
+                    errors.append(f"rollupPolicy.directWorkMilestones[{index}] is invalid and was ignored.")
+            policy[key] = list(dict.fromkeys(refs))
+        else:
+            errors.append(f"rollupPolicy.{key[:64]!s} is invalid or unsupported and was ignored.")
+    return policy, errors
+
+
 def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool, str | None, str]:
     """Return effective registry, override state/error, and a short audit hash."""
     bundled = _load_bundled()
@@ -482,6 +505,11 @@ def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool
             if "dispatchEvidence" in override:
                 candidate["dispatchEvidence"].update(copy.deepcopy(override["dispatchEvidence"]))
             _validate_registry(candidate)
+            if "rollupPolicy" in override:
+                policy, policy_errors = _read_rollup_policy(override["rollupPolicy"])
+                if policy:
+                    candidate["rollupPolicy"] = policy
+                override_errors.extend(policy_errors)
             effective = candidate
             override_active = True
         except (OSError, json.JSONDecodeError, ValueError):

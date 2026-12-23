@@ -11,6 +11,7 @@ export interface RollupAudit {
   state: 'pass' | 'warn' | 'fail';
   errorCount: number;
   warningCount: number;
+  exceptionCount?: number;
   findings: RollupFinding[];
   nextCursor: string | null;
   revision: string;

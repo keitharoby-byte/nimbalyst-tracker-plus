@@ -138,7 +138,7 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
 }
 
 export function hasTimelineDates(item: TimelineItem): boolean {
-  return Boolean(item.startDate || item.dueDate || item.forecastDate);
+  return Boolean(item.startDate || item.dueDate || item.forecastDate || item.inheritedTarget);
 }
 
 /** Keep undated tasks and bugs with their visible roll-up so they can be collapsed with it. */

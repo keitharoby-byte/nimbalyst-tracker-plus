@@ -919,6 +919,16 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   membership in any closed release. Feature roll-ups and backlog are excluded.
 - Flags a work item with its own due date inside a dated release as a warning.
   The work item's due date still drives its overdue indicator.
+- A row with no dates of its own is placed at its sole release's target date.
+  The saved timeline exposes that placement as `inheritedTarget` with a date,
+  release ID, and release title. Explicit dates drive schedule calculations.
+- Use the `release-work` tag for work that belongs directly to a release and
+  needs no feature link. Release placement and the other checks still apply.
+- Put a reason in the optional text field `noReleaseReason` to record deliberate
+  release deferral. Validation shows these rows as recorded exceptions, with
+  their reasons. Add this field to the tracker types that need it, or map an
+  existing text field with `noReleaseReasonField`. A blank reason leaves the
+  normal placement rules in effect. Multiple releases still raise an error.
 - Uses each tracker's status categories where defined, with the registry's
   terminal statuses as a fallback. Query `status` predicates and saved queries
   match the stored lifecycle, including nested custom fields. The `workflow`
@@ -934,6 +944,24 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   while paging, restart from the first page. Counts apply to the full audit.
 - Use finding references to route fixes to the owning tracker. Rerun validation
   after an authorized tracker edit to verify it.
+
+The workspace can set `rollupPolicy` in `.nimbalyst/tracker-plus.registry.json`.
+All three keys are optional. `directWorkMilestones` defaults to an empty list
+and accepts exact milestone IDs, issue keys, or unique titles. It exempts work
+placed directly in those milestones from the release-count check when they
+have no release. The feature-link and other checks still apply.
+Validation names ambiguous entries and invalid settings. Valid settings in the
+same policy and registry override still apply.
+
+```json
+{
+  "rollupPolicy": {
+    "releaseWorkTag": "release-work",
+    "noReleaseReasonField": "noReleaseReason",
+    "directWorkMilestones": ["Launch readiness"]
+  }
+}
+```
 
 ## `native_tracker_generate_milestone_report`
 

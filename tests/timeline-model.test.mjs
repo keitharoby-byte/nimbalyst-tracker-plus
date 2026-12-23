@@ -6,6 +6,7 @@ import {
   calculateCriticalPath,
   contextualDependencies,
   defaultTimelineStateFilters,
+  deriveTimelineRange,
   derivedMilestoneProgress,
   effectiveDeliverableProgress,
   itemMatchesFilters,
@@ -102,6 +103,23 @@ test('saved title widths round-trip and stay within the resize bounds', () => {
   assert.equal(parseWidth(5000), 1000);
   assert.equal(parseWidth('468'), undefined);
   assert.equal(parseWidth(), undefined);
+});
+
+test('inherited targets extend the drawn range while preserving the stored dates', () => {
+  const inheritedTarget = { date: '2099-03-15', releaseId: 'release', releaseTitle: 'Example release' };
+  const document = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: { items: [
+    { id: 'inherited', primaryType: 'task', title: 'Inherited date', inheritedTarget },
+    { id: 'explicit', primaryType: 'task', title: 'Own date', inheritedTarget, startDate: '2099-03-14' },
+    { id: 'closed', primaryType: 'task', title: 'Closed', statusCategory: 'done', inheritedTarget },
+    { id: 'canceled', primaryType: 'milestone', title: 'Canceled', status: 'canceled' },
+  ] } }));
+  const [inherited, explicit, closed] = document.snapshot.items;
+  assert.deepEqual(inherited.inheritedTarget, inheritedTarget);
+  assert.equal(inherited.dueDate, null);
+  assert.equal(explicit.inheritedTarget, undefined);
+  assert.equal(closed.inheritedTarget, undefined);
+  assert.equal(deriveTimelineRange([inherited]).end, Date.parse('2099-03-29') / 86_400_000);
+  assert.notEqual(milestoneSummaries(document.snapshot)[0].scheduleHealth, 'achieved');
 });
 
 test('launch filter keeps explicit members and marks one-hop context as boundary', () => {

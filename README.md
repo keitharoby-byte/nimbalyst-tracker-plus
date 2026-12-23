@@ -386,12 +386,12 @@ coordination is dashed. Selecting a row highlights its arrows.
 
 **Filters** has multi-select controls for Completion, Schedule health, and
 Tracker type. New timelines and **Reset** show open releases, milestones, tasks,
-and bugs. Enable other types and finished or cancelled work as needed. Filters
-apply to Timeline and Graph and survive a tracker re-sync.
+and bugs. Enable other row types, including features, and finished or cancelled
+work as needed. Filters apply to Timeline and Graph and survive a tracker re-sync.
 
 In the Timeline, a **links** count on an open row opens its links to hidden
-items. Open founder items and screen gaps appear as clickable markers on work
-with a dependency on them.
+items. Founder items and screen gaps are marker-only types. Open blockers of
+either type appear as clickable markers on work with a dependency on them.
 
 The item inspector is hidden by default so the timeline uses the full editor
 width. Selecting an item opens it contextually, and its close button clears the

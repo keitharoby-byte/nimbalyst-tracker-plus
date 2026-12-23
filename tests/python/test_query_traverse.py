@@ -849,6 +849,119 @@ class QueryTraverseTests(unittest.TestCase):
             self.reader.validate_rollups({**params, "cursor": first["nextCursor"]})
         self.assertEqual(raised.exception.code, "CURSOR_INVALID")
 
+    def test_release_targets_and_configurable_rollup_exceptions(self) -> None:
+        self._write_registry_override({"terminalStatuses": ["done", "resolved"], "rollupPolicy": {
+            "releaseWorkTag": "release-operation", "noReleaseReasonField": "placementReason",
+            "directWorkMilestones": ["Launch readiness", None, "Duplicate title"],
+            "releaseWorkTga": "typo",
+        }})
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            entries = [
+                ("release-a", "release", {"targetDate": "2099-03-15"}),
+                ("release-b", "release", {"targetDate": "2099-03-22"}),
+                ("feature", "feature", {"collection": "release-a"}),
+                ("floating-feature", "feature", {}),
+                ("named", "milestone", {"title": "Launch readiness"}),
+                ("ordinary", "milestone", {"title": "Internal review"}),
+                ("duplicate-a", "milestone", {"title": "Duplicate title"}),
+                ("duplicate-b", "milestone", {"title": "Duplicate title"}),
+                ("direct", "task", {"collection": "release-a", "tags": ["release-operation"]}),
+                ("nested", "task", {"tags": ["example-tag"]}),
+                ("explicit", "task", {"collection": "release-a", "dueDate": "2099-03-10"}),
+                ("multiple", "task", {"collection": ["release-a", "release-b"], "placementReason": "Later"}),
+                ("named-work", "task", {"collection": "named", "placementReason": "  "}),
+                ("ordinary-work", "task", {"collection": "ordinary"}),
+                ("ambiguous-work", "task", {"collection": "duplicate-a"}),
+                ("intentional", "task", {"placementReason": "  Timing is undecided.  "}),
+                ("blank", "task", {"placementReason": "   "}),
+                ("misplaced-release-work", "task", {"tags": ["release-operation"]}),
+                ("finished", "task", {"collection": "release-a", "status": "done"}),
+                ("resolved", "task", {"status": "resolved"}),
+            ]
+            for item_id, item_type, fields in entries:
+                self._insert(connection, item_id, None, item_type, {"status": "open", **fields})
+            self._link(connection, "nested-contribution", None, "nested", "feature", "contributes-to")
+            self._link(connection, "reason-contribution", None, "intentional", "floating-feature", "contributes-to")
+            connection.commit()
+        params = {"workspacePath": self.workspace}
+        snapshot = self.reader.timeline_snapshot(params)
+        actual = {item["id"]: item for item in snapshot["items"]}
+        self.assertTrue(actual["resolved"]["isComplete"])
+        configuration = {finding["code"]: finding["message"] for finding in snapshot["validation"] if not finding["itemIds"]}
+        self.assertIn("rollupPolicy.releaseWorkTga", configuration["registry-override-invalid"])
+        self.assertIn("rollupPolicy.directWorkMilestones[1]", configuration["registry-override-invalid"])
+        self.assertIn("Duplicate title", configuration["rollup-policy-milestone-ambiguous"])
+        for item_id in ("direct", "nested"):
+            self.assertIsNone(actual[item_id]["dueDate"])
+            self.assertEqual(actual[item_id]["inheritedTarget"]["date"], "2099-03-15")
+            self.assertEqual(actual[item_id]["inheritedTarget"]["releaseId"], "release-a")
+        for item_id in ("explicit", "multiple", "named-work", "ordinary-work", "intentional", "finished"):
+            self.assertNotIn("inheritedTarget", actual[item_id])
+        nodes = self.reader.timeline_snapshot({**params, "includeUnscheduled": False, "selector": {"launchTags": ["example-tag"]}})["items"]
+        self.assertIn("nested", {item["id"] for item in nodes})
+        codes = {}
+        for finding in snapshot["validation"]:
+            if finding["itemIds"]:
+                codes.setdefault(finding["itemIds"][0], set()).add(finding["code"])
+        self.assertNotIn("rollup-feature-missing", codes["direct"])
+        self.assertIn("rollup-feature-missing", codes["misplaced-release-work"])
+        self.assertEqual(codes["named-work"], {"rollup-feature-missing"})
+        for item_id in ("ordinary-work", "ambiguous-work", "multiple", "blank", "misplaced-release-work"):
+            self.assertIn("rollup-release-count", codes[item_id])
+        self.assertEqual(codes["intentional"], {"rollup-no-release-exception"})
+        page = self.reader.validate_rollups({**params, "limit": 200})
+        self.assertEqual(page["exceptionCount"], 1)
+        all_findings = list(page["findings"])
+        while page["nextCursor"]:
+            page = self.reader.validate_rollups({**params, "limit": 200, "cursor": page["nextCursor"]})
+            all_findings.extend(page["findings"])
+        self.assertTrue(set(configuration).issubset({finding["code"] for finding in all_findings}))
+        exception = next(finding for finding in all_findings if finding["code"] == "rollup-no-release-exception")
+        self.assertEqual((exception["severity"], exception["message"]), ("info", "No release by design: Timing is undecided."))
+
+    def test_recorded_exceptions_leave_live_audit_and_milestone_report_passing(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            self._insert(connection, "milestone", None, "milestone", {"title": "Readiness"})
+            self._insert(connection, "feature", None, "feature", {})
+            self._insert(connection, "task", None, "task", {"collection": "milestone", "noReleaseReason": "Timing is undecided."})
+            self._link(connection, "contribution", None, "task", "feature", "contributes-to")
+            connection.commit()
+        params = {"workspacePath": self.workspace}
+        live = self.reader.validate_rollups(params)
+        report = self.reader.milestone_report(params)
+        self.assertEqual(live["state"], "pass")
+        self.assertEqual(report["validation"]["state"], "pass")
+        self.assertEqual(report["validation"]["findings"], [])
+        self.assertEqual(report["milestones"][0]["validation"], [])
+        self.assertEqual(report["validation"]["exceptionCount"], 1)
+        self.assertEqual(report["validation"]["recordedExceptions"][0]["itemIds"], ["task"])
+        self.assertIn("Recorded no-release exceptions (1)", report["markdown"])
+        self.assertIn("Timing is undecided.", report["markdown"])
+
+    def test_inherited_target_and_release_use_the_same_read_snapshot(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            self._insert(connection, "release", None, "release", {"targetDate": "2099-03-15"})
+            self._insert(connection, "task", None, "task", {"collection": "release"})
+            connection.commit()
+        original = self.reader._workspace_rollup_findings
+
+        def move_release_after_audit(*args):
+            result = original(*args)
+            with closing(sqlite3.connect(self.db_path)) as connection:
+                connection.execute("UPDATE tracker_items SET data = ? WHERE id = 'release'", (json.dumps({"targetDate": "2099-03-25"}),))
+                connection.commit()
+            return result
+
+        params = {"workspacePath": self.workspace}
+        with patch.object(self.reader, "_workspace_rollup_findings", side_effect=move_release_after_audit):
+            prior = {row["id"]: row for row in self.reader.timeline_snapshot(params)["items"]}
+        current = {row["id"]: row for row in self.reader.timeline_snapshot(params)["items"]}
+        self.assertEqual(prior["release"]["dueDate"], "2099-03-15")
+        self.assertEqual(prior["task"]["inheritedTarget"]["date"], "2099-03-15")
+        self.assertEqual(current["task"]["inheritedTarget"]["date"], "2099-03-25")
+
     def test_milestone_rooted_snapshot_preserves_member_implementation_edge(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             self._insert(connection, "milestone-root", "MS-ROOT", "milestone", {
@@ -945,6 +1058,11 @@ class QueryTraverseTests(unittest.TestCase):
         items = {item["id"]: item for item in result["items"]}
         self.assertEqual(items["unlinked-idea"]["primaryType"], "idea")
         self.assertTrue(items["founder"]["isComplete"])
+        native_dependency_ids = {edge["id"] for edge in result["relationships"]
+                                 if edge["relationshipType"] == "depends-on" and edge.get("sourceKind") == "native-inline-field"}
+        self.assertEqual(len(native_dependency_ids), 2)
+        controls_findings = [finding for finding in result["validation"] if finding["code"] == "hard-serial-controls-missing"]
+        self.assertTrue(all(native_dependency_ids.isdisjoint(finding["relationshipIds"]) for finding in controls_findings))
         self.assertCountEqual(
             [(edge["sourceId"], edge["targetId"]) for edge in result["relationships"]
              if edge["relationshipType"] == "depends-on" and edge["targetId"] in {"screen-gap", "founder"}],

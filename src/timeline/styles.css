@@ -146,6 +146,8 @@
 .nt-grid-row { position: relative; height: 58px; box-sizing: border-box; border-bottom: 1px solid var(--nim-border); background-image: repeating-linear-gradient(to right, transparent 0, transparent calc(var(--nt-day-width) - 1px), color-mix(in srgb, var(--nim-border) 45%, transparent) calc(var(--nt-day-width) - 1px), color-mix(in srgb, var(--nim-border) 45%, transparent) var(--nt-day-width)); }
 .nt-grid-row:hover { background-color: var(--nim-bg-hover); }
 .nt-undated-label { position: absolute; inset-inline-start: 10px; top: 50%; transform: translateY(-50%); color: var(--nim-text-muted); font-size: 11px; }
+.nt-inherited-target { position: absolute; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 5px; color: var(--nim-text-muted); font-size: 10px; white-space: nowrap; }
+.nt-inherited-target i { width: 8px; height: 8px; margin-inline-start: -5px; border: 1px solid var(--nt-info); border-radius: 50%; background: var(--nim-bg); }
 .health-on-track { --nt-state-color: var(--nt-on-track); }
 .health-at-risk { --nt-state-color: var(--nt-at-risk); }
 .health-late { --nt-state-color: var(--nt-late); }

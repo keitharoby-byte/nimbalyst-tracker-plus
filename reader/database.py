@@ -11,7 +11,7 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -41,7 +41,7 @@ try:
     )
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
-    from .rollup_audit import audit_rollups
+    from .rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
     from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     )
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
-    from rollup_audit import audit_rollups  # type: ignore[no-redef]
+    from rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
@@ -89,14 +89,14 @@ class NativeTrackerReader:
         self._registry, self._registry_override_active, self._registry_override_error, self._registry_hash = effective_registry(Path.cwd())
         self._bundle_diagnostics = bundled_diagnostics()
 
-    def _load_registry(self, workspace_path: str) -> None:
+    def _load_registry(self, workspace_path: str, read_connection: sqlite3.Connection | None = None) -> None:
         (
             self._registry,
             self._registry_override_active,
             self._registry_override_error,
             self._registry_hash,
         ) = effective_registry(workspace_path)
-        with self._connect() as connection:
+        with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
             self._status_categories = self._read_status_categories(connection, workspace_path)
 
     @staticmethod
@@ -173,91 +173,95 @@ class NativeTrackerReader:
         return self._timeline_snapshot_with_audit(params)
 
     def _timeline_snapshot_with_audit(self, params: Mapping[str, Any], as_of: str | None = None) -> dict[str, Any]:
-        result = self._project_timeline_snapshot(params)
-        try:
-            _, findings, _ = self._workspace_rollup_findings(
-                params["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
-                self._custom_fields_max_depth,
-            )
-        except ReaderError as error:
-            if error.code != "SOURCE_LIMIT_EXCEEDED":
-                raise
-            result["validation"].append(self._finding("rollup-audit-unavailable", "warning", str(error), [], []))
-        else:
-            if params.get("launch") or params.get("selector"):
-                projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
-                findings = [finding for finding in findings if projected_ids.intersection(finding["itemIds"])]
-            result["validation"].extend(findings)
-            if "validationCounts" in result["source"]:
-                validation = result["validation"]
-                result["source"]["validationCounts"] = {
-                    "total": len(validation),
-                    **{severity: sum(finding["severity"] == severity for finding in validation)
-                       for severity in ("error", "warning", "info")},
-                }
-        return self._fit_timeline_result(result)
-
-    def _project_timeline_snapshot(self, params: Mapping[str, Any]) -> dict[str, Any]:
         parsed = self._validated_timeline_params(params)
         self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
-        self._load_registry(parsed["workspacePath"])
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            self._load_registry(parsed["workspacePath"], connection)
+            try:
+                _, findings, audit_items = self._workspace_rollup_findings(
+                    parsed["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
+                    self._custom_fields_max_depth, connection,
+                )
+            except ReaderError as error:
+                if error.code != "SOURCE_LIMIT_EXCEEDED":
+                    raise
+                findings = [self._finding("rollup-audit-unavailable", "warning", str(error))]
+                audit_items = []
+            parsed["inheritedTargets"] = {
+                item["id"]: item["inheritedTarget"] for item in audit_items if item.get("inheritedTarget")
+            }
+            result = self._project_timeline_snapshot(parsed, connection)
+        if parsed.get("launch") or parsed.get("selector"):
+            projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
+            findings = [finding for finding in findings if not finding["itemIds"] or projected_ids.intersection(finding["itemIds"])]
+        result["validation"].extend(findings)
+        if "validationCounts" in result["source"]:
+            validation = result["validation"]
+            result["source"]["validationCounts"] = {
+                "total": len(validation),
+                **{severity: sum(finding["severity"] == severity for finding in validation)
+                   for severity in ("error", "warning", "info")},
+            }
+        return self._fit_timeline_result(result)
+
+    def _project_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         if parsed.get("selector"):
-            return self._tag_seeded_timeline_snapshot(parsed)
+            return self._tag_seeded_timeline_snapshot(parsed, connection)
         if parsed.get("launch"):
-            return self._launch_timeline_snapshot(parsed)
+            return self._launch_timeline_snapshot(parsed, connection)
         link_rows: list[tuple[sqlite3.Row, dict[str, Any]]] = []
         try:
-            with self._connect() as connection:
-                fingerprint = self._validate_schema(connection)
-                schema_discovery = self._schema_discovery(
-                    parsed["workspacePath"], connection
-                )
-                relationship_count = connection.execute(
-                    """SELECT COUNT(*) FROM tracker_items WHERE workspace = ?
-                       AND deleted_at IS NULL AND archived = 0 AND type = 'timeline-link'""",
-                    (parsed["workspacePath"],),
-                ).fetchone()[0]
-                raw_link_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND archived = 0
-                      AND type = 'timeline-link'
-                    ORDER BY updated DESC, id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS),
-                ).fetchall()
+            fingerprint = self._validate_schema(connection)
+            schema_discovery = self._schema_discovery(
+                parsed["workspacePath"], connection
+            )
+            relationship_count = connection.execute(
+                """SELECT COUNT(*) FROM tracker_items WHERE workspace = ?
+                   AND deleted_at IS NULL AND archived = 0 AND type = 'timeline-link'""",
+                (parsed["workspacePath"],),
+            ).fetchone()[0]
+            raw_link_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND archived = 0
+                  AND type = 'timeline-link'
+                ORDER BY updated DESC, id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS),
+            ).fetchall()
 
-                link_query_truncated = relationship_count > len(raw_link_rows)
-                for row in raw_link_rows:
-                    data = self._parse_data(row)
-                    link_rows.append((row, self._flatten_custom_fields(data)))
+            link_query_truncated = relationship_count > len(raw_link_rows)
+            for row in raw_link_rows:
+                data = self._parse_data(row)
+                link_rows.append((row, self._flatten_custom_fields(data)))
 
-                endpoint_ids = {
-                    target["itemId"]
-                    for _, fields in link_rows
-                    for field in ("sourceItem", "targetItem")
-                    for target in self._relationship_targets(fields.get(field))
-                }
-                # Include every live tracker type. Archived rows may only be present as
-                # evidence when a selected native relationship explicitly names them.
-                endpoint_json = json.dumps(sorted(endpoint_ids))
-                rows = connection.execute(
-                    """
-                    WITH endpoints AS (SELECT value FROM json_each(?))
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ? AND deleted_at IS NULL AND type <> 'timeline-link'
-                      AND (archived = 0 OR id IN endpoints OR issue_key IN endpoints)
-                    ORDER BY CASE WHEN id IN endpoints OR issue_key IN endpoints
-                                  OR type IN ('milestone', 'release', 'timeline-item') THEN 0 ELSE 1 END,
-                             updated DESC, id ASC LIMIT ?
-                    """,
-                    (endpoint_json, parsed["workspacePath"], parsed["maxItems"] + 1),
-                ).fetchall()
+            endpoint_ids = {
+                target["itemId"]
+                for _, fields in link_rows
+                for field in ("sourceItem", "targetItem")
+                for target in self._relationship_targets(fields.get(field))
+            }
+            # Include every live tracker type. Archived rows may only be present as
+            # evidence when a selected native relationship explicitly names them.
+            endpoint_json = json.dumps(sorted(endpoint_ids))
+            rows = connection.execute(
+                """
+                WITH endpoints AS (SELECT value FROM json_each(?))
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ? AND deleted_at IS NULL AND type <> 'timeline-link'
+                  AND (archived = 0 OR id IN endpoints OR issue_key IN endpoints)
+                ORDER BY CASE WHEN id IN endpoints OR issue_key IN endpoints
+                              OR type IN ('milestone', 'release', 'timeline-item') THEN 0 ELSE 1 END,
+                         updated DESC, id ASC LIMIT ?
+                """,
+                (endpoint_json, parsed["workspacePath"], parsed["maxItems"] + 1),
+            ).fetchall()
         except ReaderError:
             raise
         except sqlite3.OperationalError as error:
@@ -294,6 +298,7 @@ class NativeTrackerReader:
                 fields.get("sourceRevision"), 200
             )
             item = self._timeline_item(row, fields)
+            self._add_inherited_target(item, parsed["inheritedTargets"])
             if not parsed["includeUnscheduled"] and not self._is_scheduled(item):
                 continue
             if not self._in_timeline_range(item, parsed.get("fromMs"), parsed.get("toMs")):
@@ -337,6 +342,7 @@ class NativeTrackerReader:
             if not item.get("startDate")
             and not item.get("dueDate")
             and not item.get("forecastDate")
+            and not item.get("inheritedTarget")
         ]
         source["activeUnscheduledItems"] = sum(
             self._is_active_executable(item) for item in undated_items
@@ -367,39 +373,38 @@ class NativeTrackerReader:
         }
         return self._fit_timeline_result(result)
 
-    def _tag_seeded_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
+    def _tag_seeded_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         """Build a complete tag-seeded projection with one-hop boundary closure."""
         selector = parsed["selector"]
         launch_tags = list(selector["launchTags"])
         started = time.perf_counter()
         try:
-            with self._connect() as connection:
-                fingerprint = self._validate_schema(connection)
-                schema_discovery = self._schema_discovery(parsed["workspacePath"], connection)
-                item_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND type <> 'timeline-link'
-                    ORDER BY id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_ITEMS + 1),
-                ).fetchall()
-                link_db_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND type = 'timeline-link'
-                    ORDER BY id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS + 1),
-                ).fetchall()
+            fingerprint = self._validate_schema(connection)
+            schema_discovery = self._schema_discovery(parsed["workspacePath"], connection)
+            item_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND type <> 'timeline-link'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_ITEMS + 1),
+            ).fetchall()
+            link_db_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND type = 'timeline-link'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS + 1),
+            ).fetchall()
         except ReaderError:
             raise
         except sqlite3.OperationalError as error:
@@ -425,6 +430,7 @@ class NativeTrackerReader:
             fields = self._flatten_custom_fields(self._parse_data(row))
             item = self._timeline_item(row, fields)
             item["archived"] = bool(row["archived"])
+            self._add_inherited_target(item, parsed["inheritedTargets"])
             all_items.append(item)
             raw_fields_by_id[item["id"]] = fields
             row_by_id[item["id"]] = row
@@ -645,7 +651,7 @@ class NativeTrackerReader:
         }
         return self._fit_timeline_result(result)
 
-    def _launch_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
+    def _launch_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         # Membership pulls direct part-of-launch members of the root launch at
         # depth one. Expand keeps part-of-launch as well so that members which
         # are themselves launch containers (e.g. lanes) surface their own
@@ -661,7 +667,7 @@ class NativeTrackerReader:
             "expand": {"relationshipTypes": relationship_types, "direction": "both", "maxDepth": 1, "edgeWhere": {"status": ["active"]}, "externalEndpointBehavior": "boundary"},
             "limits": {"maxNodes": parsed["maxItems"], "maxEdges": MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS},
             "failOn": {"truncation": False, "validation": False},
-        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)), timeline_projection=True)
+        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)), timeline_projection=True, read_connection=connection)
         nodes = list(graph["nodes"])
         boundary_nodes = list(graph["boundaryNodes"])
         root_ids = set(graph["query"].get("resolvedRoots", []))
@@ -672,6 +678,8 @@ class NativeTrackerReader:
             item["boundary"] = True
             item["launchMember"] = False
         items = nodes + boundary_nodes
+        for item in items:
+            self._add_inherited_target(item, parsed["inheritedTargets"])
         edges = list(graph["edges"])
         self._apply_derived_milestone_progress(items, edges)
         self._apply_launch_rollups(items, edges)
@@ -1073,6 +1081,7 @@ class NativeTrackerReader:
         self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None,
         selected_root_ids: frozenset[str] = frozenset(),
         timeline_projection: bool = False,
+        read_connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         """Traverse normalized relationships from one or more bounded roots."""
         started = time.perf_counter()
@@ -1084,7 +1093,7 @@ class NativeTrackerReader:
         if not isinstance(workspace_path, str) or not Path(workspace_path).is_absolute():
             raise ReaderError("WORKSPACE_UNAVAILABLE", "Traversal requires an open local workspace.")
         scope = scope or tracker_scope(workspace_path, incoming=True)
-        self._load_registry(workspace_path)
+        self._load_registry(workspace_path, read_connection)
         self._custom_fields_max_depth = self._validated_custom_fields_depth(params)
         expanded: dict[str, Any] = dict(params)
         query_echo: dict[str, Any] = {}
@@ -1190,7 +1199,7 @@ class NativeTrackerReader:
                 "Traversal cursor requires paginate=true and an opaque non-empty cursor.",
             )
         try:
-            with self._connect() as connection:
+            with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
                 fingerprint = self._validate_schema(connection)
                 schema_discovery = self._schema_discovery(
                     workspace_path, connection
@@ -3162,6 +3171,7 @@ class NativeTrackerReader:
         self._load_registry(workspace)
         self._custom_fields_max_depth = DEFAULT_CUSTOM_FIELDS_DEPTH
         work_count, findings, items = self._workspace_rollup_findings(workspace, as_of, DEFAULT_CUSTOM_FIELDS_DEPTH)
+        findings = [*self._registry_findings(), *findings]
         items_by_id = {item["id"]: item for item in items}
         referenced_ids = sorted({item_id for row in findings for item_id in row["itemIds"]})
         labels = [(item_id, items_by_id[item_id]["issueKey"], items_by_id[item_id]["title"]) for item_id in referenced_ids]
@@ -3174,6 +3184,8 @@ class NativeTrackerReader:
             offset = int(position)
         total = len(findings)
         errors = sum(row["severity"] == "error" for row in findings)
+        warnings = sum(row["severity"] == "warning" for row in findings)
+        exceptions = sum(row["code"] == NO_RELEASE_EXCEPTION for row in findings)
         page = []
         page_bytes = 0
         for row in findings[offset:offset + limit]:
@@ -3187,15 +3199,19 @@ class NativeTrackerReader:
                 break
             page.append(entry)
         return {
-            "asOf": as_of, "checkedWorkItems": work_count, "state": "fail" if errors else "warn" if total else "pass",
-            "errorCount": errors, "warningCount": total - errors, "findings": page, "revision": revision,
+            "asOf": as_of, "checkedWorkItems": work_count, "state": "fail" if errors else "warn" if warnings else "pass",
+            "errorCount": errors, "warningCount": warnings, "exceptionCount": exceptions,
+            "findings": page, "revision": revision,
             "nextCursor": f"{revision}:{offset + len(page)}" if offset + len(page) < total else None,
         }
 
-    def _workspace_rollup_findings(self, workspace: str, as_of: str, max_depth: int):
+    def _workspace_rollup_findings(
+        self, workspace: str, as_of: str, max_depth: int, read_connection: sqlite3.Connection | None = None,
+    ):
         self._custom_fields_max_depth = max_depth
-        with self._connect() as connection:
-            connection.execute("BEGIN")
+        with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
+            if not connection.in_transaction:
+                connection.execute("BEGIN")
             self._validate_schema(connection)
             rows = connection.execute(
                 """SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
@@ -3227,8 +3243,6 @@ class NativeTrackerReader:
                 links.append((row, fields))
             else:
                 item = self._timeline_item(row, fields)
-                if item["primaryType"] == "release":
-                    item["dueDate"] = self._date_string(fields.get("targetDate")) or self._date_string(fields.get("dueDate"))
                 items.append(item)
                 fields_by_id[row["id"]] = fields
         # The older writer stored single collection IDs directly on the item.
@@ -3238,7 +3252,7 @@ class NativeTrackerReader:
                 if isinstance(parent, str):
                     placements.append((item_id, parent))
         edges, _ = self._normalized_relationships(items, fields_by_id, links)
-        work_count, findings = audit_rollups(items, edges, fields_by_id, placements, as_of)
+        work_count, findings = audit_rollups(items, edges, fields_by_id, placements, as_of, self._registry.get("rollupPolicy", {}))
         return work_count, findings, items
 
     def milestone_report(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -3273,6 +3287,8 @@ class NativeTrackerReader:
         sections: list[dict[str, Any]] = []
         risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
         schedule_order = {"on-track": 0, "at-risk": 1, "late": 2}
+        findings = [row for row in snapshot["validation"] if row["code"] != NO_RELEASE_EXCEPTION]
+        exceptions = [row for row in snapshot["validation"] if row["code"] == NO_RELEASE_EXCEPTION]
 
         for milestone in milestones:
             deliverables = deliverables_by_milestone[milestone["id"]]
@@ -3323,7 +3339,7 @@ class NativeTrackerReader:
             health = "achieved" if achieved else schedule_health
             milestone_findings = [
                 finding
-                for finding in snapshot["validation"]
+                for finding in findings
                 if validation_ids.intersection(finding.get("itemIds", []))
             ]
             sections.append(
@@ -3345,7 +3361,7 @@ class NativeTrackerReader:
             )
 
         audit_counts = {}
-        for finding in snapshot["validation"]:
+        for finding in findings:
             if finding["code"].startswith("rollup-"):
                 code = finding["code"]
                 audit_counts[code] = audit_counts.get(code, 0) + 1
@@ -3354,13 +3370,25 @@ class NativeTrackerReader:
         ) if audit_counts else ""
         if snapshot["page"]["queryTruncated"]:
             audit_markdown += "\nThe source projection reached its item or relationship limit. Milestone counts may be incomplete.\n"
+        settings_warnings = [finding["message"] for finding in findings
+                             if finding["code"] in {"registry-override-invalid", "rollup-policy-milestone-ambiguous"}]
+        if settings_warnings:
+            audit_markdown += "\n## Validation settings\n\n" + "".join(f"- {message}\n" for message in settings_warnings)
+
+        def render_markdown(shown_exceptions):
+            exception_markdown = ""
+            if exceptions:
+                exception_markdown = f"\n## Recorded no-release exceptions ({len(exceptions)})\n\n"
+                exception_markdown += "".join(f"- {row['message']}\n" for row in shown_exceptions)
+            return self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown + exception_markdown
+
         result = {
             "generatedAt": snapshot["generatedAt"],
             "asOf": as_of.date().isoformat(),
             "lookaheadDays": parsed["lookaheadDays"],
             "milestones": sections,
-            "markdown": self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown,
-            "validation": self._validation_block(snapshot["validation"]),
+            "markdown": render_markdown(exceptions),
+            "validation": {**self._validation_block(findings), "exceptionCount": len(exceptions), "recordedExceptions": exceptions},
             "page": snapshot["page"],
             "source": snapshot["source"],
         }
@@ -3370,10 +3398,11 @@ class NativeTrackerReader:
                 section["detailCounts"] = {key: len(section[key]) for key in keys}
                 for key in keys:
                     section[key] = section[key][:3]
-            result["validation"]["findingCount"] = len(snapshot["validation"])
-            result["validation"]["findings"] = snapshot["validation"][:50]
+            result["validation"]["findingCount"] = len(findings)
+            result["validation"]["findings"] = findings[:50]
+            result["validation"]["recordedExceptions"] = exceptions[:3]
             result["detailsTruncated"] = True
-            result["markdown"] = self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown
+            result["markdown"] = render_markdown(exceptions[:3])
         if self._json_size(result) > MAX_RESULT_BYTES:
             raise ReaderError("RESPONSE_TOO_LARGE", "The report exceeds the safe output limit even with summarized details. Run it for one milestone using milestoneId.")
         return result
@@ -3992,7 +4021,7 @@ class NativeTrackerReader:
         return int(average + 0.5)
 
     def _milestone_achieved(self, milestone: Mapping[str, Any]) -> bool:
-        return self._is_complete(milestone) and milestone.get("statusCategory") != "cancelled" and str(milestone.get("workflow", "")).lower() not in {"cancelled", "retired"}
+        return self._is_complete(milestone) and milestone.get("statusCategory") != "cancelled" and str(milestone.get("workflow", "")).lower() not in {"canceled", "cancelled", "retired"}
 
     @staticmethod
     def _is_reportable_milestone(item: Mapping[str, Any]) -> bool:
@@ -4082,7 +4111,7 @@ class NativeTrackerReader:
             fields.get("targetDate") if primary_type in {"milestone", "release"} else fields.get("dueDate")
         )
         if due_date is None:
-            due_date = self._date_string(fields.get("deadline") or fields.get("targetDate"))
+            due_date = self._date_string(fields.get("dueDate")) or self._date_string(fields.get("deadline")) or self._date_string(fields.get("targetDate"))
         progress_raw = fields.get("progress")
         progress = None
         if not isinstance(progress_raw, bool) and isinstance(progress_raw, (int, float)):
@@ -4953,7 +4982,9 @@ class NativeTrackerReader:
                     incident[item_id] += 1
 
         for edge in active_edges:
-            if edge["relationshipType"] == "depends-on" and edge.get("hardness") == "hard-serial":
+            # Native tracker fields cannot store per-edge controls.
+            if (edge["relationshipType"] == "depends-on" and edge.get("hardness") == "hard-serial"
+                and edge.get("sourceKind") != "native-inline-field"):
                 missing = []
                 if not edge.get("ownerLabel"):
                     missing.append("owner")
@@ -5090,10 +5121,18 @@ class NativeTrackerReader:
         return max(minimum, min(maximum, float(value)))
 
     @staticmethod
+    def _add_inherited_target(item: dict[str, Any], inherited_targets: Mapping[str, Any]) -> None:
+        if not any(item.get(field) for field in ("archived", "isComplete", "startDate", "dueDate", "forecastDate")):
+            target = inherited_targets.get(item["id"])
+            if target:
+                item["inheritedTarget"] = target
+
+    @staticmethod
     def _is_scheduled(item: Mapping[str, Any]) -> bool:
         return bool(
             item.get("startDate")
             or item.get("dueDate")
+            or item.get("inheritedTarget")
             or item.get("primaryType") == "milestone"
             or "timeline-item" in item.get("typeTags", [])
         )
@@ -5119,7 +5158,10 @@ class NativeTrackerReader:
         start = self._optional_date_ms(item.get("startDate"), "startDate")
         end = self._optional_date_ms(item.get("dueDate"), "dueDate")
         if start is None and end is None:
-            return True
+            date = self._optional_date_ms((item.get("inheritedTarget") or {}).get("date"), "inheritedTarget")
+            if date is None:
+                return True
+            start = end = date
         effective_start = start if start is not None else end
         effective_end = end if end is not None else start
         if effective_start is None or effective_end is None:

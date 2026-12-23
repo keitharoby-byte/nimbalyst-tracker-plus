@@ -18,7 +18,7 @@ import type {
 } from './types';
 
 const DAY_MS = 86_400_000;
-const CANCELLED_WORKFLOWS = new Set(['cancelled', 'retired']);
+const CANCELLED_WORKFLOWS = new Set(['canceled', 'cancelled', 'retired']);
 // Keep in step with terminalStatuses in reader/registry.json.
 const COMPLETE_WORKFLOWS = new Set([
   'done', 'completed', 'achieved', 'closed', 'shipped', 'implemented', 'released', ...CANCELLED_WORKFLOWS,
@@ -206,7 +206,7 @@ export function dayToIso(day: number): string {
 }
 
 export function deriveTimelineRange(items: TimelineItem[]): { start: number; end: number } {
-  const dates = items.flatMap((item) => [dayNumber(item.startDate), dayNumber(item.dueDate), dayNumber(item.forecastDate)])
+  const dates = items.flatMap((item) => [dayNumber(item.startDate), dayNumber(item.dueDate), dayNumber(item.forecastDate), dayNumber(item.inheritedTarget?.date)])
     .filter((value): value is number => value !== null);
   const today = Math.floor(Date.now() / DAY_MS);
   if (!dates.length) return { start: today - 14, end: today + 84 };
@@ -574,7 +574,8 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
       scheduleHealth,
       progress,
       riskLevel,
-      validation: snapshot.validation.filter((finding) => finding.itemIds.some((id) => validationIds.has(id))),
+      validation: snapshot.validation.filter((finding) => finding.code !== 'rollup-no-release-exception'
+        && finding.itemIds.some((id) => validationIds.has(id))),
     };
   });
 }
@@ -585,7 +586,7 @@ function parseItem(raw: unknown): TimelineItem | null {
   const legacyStatus = String(raw.status ?? '').toLowerCase();
   const legacyBlocked = legacyStatus === 'blocked';
   const legacyAtRisk = legacyStatus === 'at-risk';
-  return {
+  const item: TimelineItem = {
     id: raw.id,
     issueKey: stringValue(raw.issueKey),
     primaryType: raw.primaryType,
@@ -631,6 +632,13 @@ function parseItem(raw: unknown): TimelineItem | null {
     deliveryAttribution: parseDeliveryAttribution(raw.deliveryAttribution),
     updated: stringValue(raw.updated),
   };
+  const inherited = isRecord(raw.inheritedTarget) ? raw.inheritedTarget : null;
+  if (!item.startDate && !item.dueDate && !item.forecastDate && !item.archived && !isComplete(item)
+    && inherited && typeof inherited.date === 'string' && dayNumber(inherited.date) !== null
+    && typeof inherited.releaseId === 'string' && typeof inherited.releaseTitle === 'string') {
+    item.inheritedTarget = { date: inherited.date, releaseId: inherited.releaseId, releaseTitle: inherited.releaseTitle };
+  }
+  return item;
 }
 
 function parseDeliveryAttribution(raw: unknown): TimelineItem['deliveryAttribution'] | undefined {
