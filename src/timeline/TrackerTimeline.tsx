@@ -256,7 +256,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
   const truncated = snapshot.page.queryTruncated || snapshot.page.responseTruncated;
   const releaseOptions = releaseFilterOptions(snapshot.items, document.filters.completionStates);
   const legacyLaunch = scope.roots.find((item) => item.primaryType === 'launch');
-  const validationState = errors > 0 ? 'fail' : snapshot.validation.length > 0 ? 'warn' : 'pass';
+  const validationState = errors > 0 ? 'fail' : snapshot.validation.some((finding) => finding.severity === 'warning') ? 'warn' : 'pass';
   const missingSchema = snapshot.source.schemaDiscovery?.state === 'missing-with-live-rows'
     ? snapshot.source.schemaDiscovery
     : null;
@@ -388,7 +388,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
             Review and manually register the bundled template.
           </span>
         )}
-        {truncated && <span className="nt-warning">Snapshot is bounded; refine filters to see all items.</span>}
+        {truncated && <span className="nt-warning">Snapshot incomplete. Re-sync with a higher item limit or a narrower scope.</span>}
       </div>
 
       <Watermark document={document} />
@@ -911,7 +911,8 @@ function GraphView({ items, relationships, selectedId, onSelect }: {
 
 function ReportView({ document, criticalPath, scopedSlack, onSelect }: { document: TimelineDocument; criticalPath: CriticalPathSummary; scopedSlack?: Map<string, number>; onSelect: (id: string) => void }) {
   const summaries = useMemo(() => milestoneSummaries(document.snapshot), [document.snapshot]);
-  const { validation } = document.snapshot;
+  const validation = document.snapshot.validation.filter((finding) => finding.code !== 'rollup-no-release-exception');
+  const exceptions = document.snapshot.validation.filter((finding) => finding.code === 'rollup-no-release-exception');
   return (
     <div className="nt-reports">
       <div className="nt-report-intro">
@@ -926,6 +927,7 @@ function ReportView({ document, criticalPath, scopedSlack, onSelect }: { documen
           {criticalPath.cycleItemIds.length > 0 ? <p className="nt-danger">A dependency cycle prevents calculation.</p> : <div className="nt-chip-list">{criticalPath.itemIds.map((id) => { const item = document.snapshot.items.find((entry) => entry.id === id); return item ? <button key={id} onClick={() => onSelect(id)}>{item.title}<small>{scopedSlack?.get(id) ?? item.criticalPathSlackDays}d slack</small></button> : null; })}</div>}
         </article>
         <ValidationPanel findings={validation} onSelect={onSelect} />
+        {exceptions.length > 0 && <ValidationPanel heading="Recorded no-release exceptions" findings={exceptions} onSelect={onSelect} />}
       </section>
     </div>
   );
@@ -1007,10 +1009,10 @@ function AuditTrackerReference({ reference }: { reference: { id: string; issueKe
   </button>;
 }
 
-function ValidationPanel({ findings, onSelect }: { findings: ValidationFinding[]; onSelect: (id: string) => void }) {
+function ValidationPanel({ findings, onSelect, heading = 'Validation' }: { findings: ValidationFinding[]; onSelect: (id: string) => void; heading?: string }) {
   return (
     <article className="nt-analysis-card nt-validation-card">
-      <h3>Validation</h3>
+      <h3>{heading}</h3>
       {!findings.length ? <p>No governance findings in this snapshot.</p> : findings.map((finding, index) => (
         <div key={`${finding.code}-${index}`} className={`nt-finding severity-${finding.severity}`}>
           <span>{finding.severity}</span><strong>{finding.code}</strong><p>{finding.message}</p>

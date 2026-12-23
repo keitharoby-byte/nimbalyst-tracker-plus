@@ -574,7 +574,8 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
       scheduleHealth,
       progress,
       riskLevel,
-      validation: snapshot.validation.filter((finding) => finding.itemIds.some((id) => validationIds.has(id))),
+      validation: snapshot.validation.filter((finding) => finding.code !== 'rollup-no-release-exception'
+        && finding.itemIds.some((id) => validationIds.has(id))),
     };
   });
 }

@@ -457,18 +457,29 @@ def _validate_override(value: Any, relationship_types: set[str]) -> None:
         allow_partial=True,
     ):
         raise ValueError("override dispatchEvidence is invalid")
-    if "rollupPolicy" in value:
-        policy = value["rollupPolicy"]
-        if not isinstance(policy, dict) or set(policy) - {"releaseWorkTag", "noReleaseReasonField", "directWorkMilestones"}:
-            raise ValueError("override rollupPolicy is invalid")
-        tag = policy.get("releaseWorkTag", "release-work")
-        field = policy.get("noReleaseReasonField", "noReleaseReason")
-        milestones = policy.get("directWorkMilestones", [])
-        if (not isinstance(tag, str) or not 1 <= len(tag.strip()) <= 100
-            or not isinstance(field, str) or not FIELD_NAME.fullmatch(field)
-            or not _string_list(milestones, nonempty=False) or len(milestones) > 100
-            or any(len(entry.strip()) > 500 for entry in milestones)):
-            raise ValueError("override rollupPolicy is invalid")
+
+
+def _read_rollup_policy(raw: Any) -> tuple[dict[str, Any], list[str]]:
+    if not isinstance(raw, dict):
+        return {}, ["rollupPolicy must be an object and was ignored."]
+    policy = {}
+    errors = []
+    for key, value in raw.items():
+        if key == "releaseWorkTag" and isinstance(value, str) and 1 <= len(value.strip()) <= 100:
+            policy[key] = value.strip()
+        elif key == "noReleaseReasonField" and isinstance(value, str) and FIELD_NAME.fullmatch(value):
+            policy[key] = value
+        elif key == "directWorkMilestones" and isinstance(value, list) and len(value) <= 100:
+            refs = []
+            for index, ref in enumerate(value):
+                if isinstance(ref, str) and 1 <= len(ref.strip()) <= 500:
+                    refs.append(ref.strip())
+                else:
+                    errors.append(f"rollupPolicy.directWorkMilestones[{index}] is invalid and was ignored.")
+            policy[key] = list(dict.fromkeys(refs))
+        else:
+            errors.append(f"rollupPolicy.{key[:64]!s} is invalid or unsupported and was ignored.")
+    return policy, errors
 
 
 def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool, str | None, str]:
@@ -493,9 +504,12 @@ def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool
                 candidate["dispatchPosture"] = copy.deepcopy(override["dispatchPosture"])
             if "dispatchEvidence" in override:
                 candidate["dispatchEvidence"].update(copy.deepcopy(override["dispatchEvidence"]))
-            if "rollupPolicy" in override:
-                candidate["rollupPolicy"] = copy.deepcopy(override["rollupPolicy"])
             _validate_registry(candidate)
+            if "rollupPolicy" in override:
+                policy, policy_errors = _read_rollup_policy(override["rollupPolicy"])
+                if policy:
+                    candidate["rollupPolicy"] = policy
+                override_errors.extend(policy_errors)
             effective = candidate
             override_active = True
         except (OSError, json.JSONDecodeError, ValueError):

@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 WORK_TYPES = {"task", "bug", "surface-gap", "gap"}
+NO_RELEASE_EXCEPTION = "rollup-no-release-exception"
 
 def product_keys(fields):
     def normalize(value):
@@ -64,10 +65,15 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
             for ref in (item["id"], item.get("issueKey"), item["title"]):
                 if ref:
                     milestone_refs[ref].add(item["id"])
-    allowed_milestones = set().union(*(
-        milestone_refs[ref.strip()] for ref in policy.get("directWorkMilestones", [])
-        if len(milestone_refs[ref.strip()]) == 1
-    ))
+    allowed_milestones = set()
+    for ref in policy.get("directWorkMilestones", []):
+        matches = milestone_refs[ref]
+        if len(matches) > 1:
+            finding("rollup-policy-milestone-ambiguous",
+                    f"rollupPolicy.directWorkMilestones entry {ref!r} matches multiple milestones. Use a unique issue key or ID.",
+                    [], "warning")
+        else:
+            allowed_milestones.update(matches)
     release_work_tag = policy.get("releaseWorkTag", "release-work").strip().casefold()
     no_release_field = policy.get("noReleaseReasonField", "noReleaseReason")
     products = {item["id"]: product_keys(fields_by_id[item["id"]]) for item in items}
@@ -88,8 +94,8 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         releases = sorted(releases_above(direct_parents) or releases_above(features))
         reason = fields.get(no_release_field)
         if not releases and isinstance(reason, str) and reason.strip():
-            finding("rollup-no-release-exception", f"No release by design: {reason.strip()[:500]}", [work_id], "info")
-        elif len(releases) != 1 and (releases or no_release_field in fields or not direct_parents.intersection(allowed_milestones)):
+            finding(NO_RELEASE_EXCEPTION, f"No release by design: {reason.strip()[:500]}", [work_id], "info")
+        elif len(releases) != 1 and (releases or not direct_parents.intersection(allowed_milestones)):
             message = f"Open work needs exactly one release. Found {len(releases)}."
             if not releases and no_release_field in fields:
                 message += " A no-release exception requires a reason."

@@ -926,7 +926,9 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   needs no feature link. Release placement and the other checks still apply.
 - Put a reason in the optional text field `noReleaseReason` to record deliberate
   release deferral. Validation shows these rows as recorded exceptions, with
-  their reasons. A blank reason or multiple releases still raises an error.
+  their reasons. Add this field to the tracker types that need it, or map an
+  existing text field with `noReleaseReasonField`. A blank reason leaves the
+  normal placement rules in effect. Multiple releases still raise an error.
 - Uses each tracker's status categories where defined, with the registry's
   terminal statuses as a fallback. Query `status` predicates and saved queries
   match the stored lifecycle, including nested custom fields. The `workflow`
@@ -948,6 +950,8 @@ All three keys are optional. `directWorkMilestones` defaults to an empty list
 and accepts exact milestone IDs, issue keys, or unique titles. It exempts tasks
 placed directly in those milestones from the release-count check when they
 have no release. The feature-link and other checks still apply.
+Validation names ambiguous entries and invalid settings. Valid settings in the
+same policy and registry override still apply.
 
 ```json
 {

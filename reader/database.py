@@ -41,7 +41,7 @@ try:
     )
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
-    from .rollup_audit import audit_rollups
+    from .rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
     from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     )
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
-    from rollup_audit import audit_rollups  # type: ignore[no-redef]
+    from rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
@@ -3170,6 +3170,7 @@ class NativeTrackerReader:
         self._load_registry(workspace)
         self._custom_fields_max_depth = DEFAULT_CUSTOM_FIELDS_DEPTH
         work_count, findings, items = self._workspace_rollup_findings(workspace, as_of, DEFAULT_CUSTOM_FIELDS_DEPTH)
+        findings = [*self._registry_findings(), *findings]
         items_by_id = {item["id"]: item for item in items}
         referenced_ids = sorted({item_id for row in findings for item_id in row["itemIds"]})
         labels = [(item_id, items_by_id[item_id]["issueKey"], items_by_id[item_id]["title"]) for item_id in referenced_ids]
@@ -3183,7 +3184,7 @@ class NativeTrackerReader:
         total = len(findings)
         errors = sum(row["severity"] == "error" for row in findings)
         warnings = sum(row["severity"] == "warning" for row in findings)
-        exceptions = sum(row["code"] == "rollup-no-release-exception" for row in findings)
+        exceptions = sum(row["code"] == NO_RELEASE_EXCEPTION for row in findings)
         page = []
         page_bytes = 0
         for row in findings[offset:offset + limit]:
@@ -3282,6 +3283,8 @@ class NativeTrackerReader:
         sections: list[dict[str, Any]] = []
         risk_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
         schedule_order = {"on-track": 0, "at-risk": 1, "late": 2}
+        findings = [row for row in snapshot["validation"] if row["code"] != NO_RELEASE_EXCEPTION]
+        exceptions = [row for row in snapshot["validation"] if row["code"] == NO_RELEASE_EXCEPTION]
 
         for milestone in milestones:
             deliverables = deliverables_by_milestone[milestone["id"]]
@@ -3332,7 +3335,7 @@ class NativeTrackerReader:
             health = "achieved" if achieved else schedule_health
             milestone_findings = [
                 finding
-                for finding in snapshot["validation"]
+                for finding in findings
                 if validation_ids.intersection(finding.get("itemIds", []))
             ]
             sections.append(
@@ -3354,7 +3357,7 @@ class NativeTrackerReader:
             )
 
         audit_counts = {}
-        for finding in snapshot["validation"]:
+        for finding in findings:
             if finding["code"].startswith("rollup-"):
                 code = finding["code"]
                 audit_counts[code] = audit_counts.get(code, 0) + 1
@@ -3363,13 +3366,25 @@ class NativeTrackerReader:
         ) if audit_counts else ""
         if snapshot["page"]["queryTruncated"]:
             audit_markdown += "\nThe source projection reached its item or relationship limit. Milestone counts may be incomplete.\n"
+        settings_warnings = [finding["message"] for finding in findings
+                             if finding["code"] in {"registry-override-invalid", "rollup-policy-milestone-ambiguous"}]
+        if settings_warnings:
+            audit_markdown += "\n## Validation settings\n\n" + "".join(f"- {message}\n" for message in settings_warnings)
+
+        def render_markdown(shown_exceptions):
+            exception_markdown = ""
+            if exceptions:
+                exception_markdown = f"\n## Recorded no-release exceptions ({len(exceptions)})\n\n"
+                exception_markdown += "".join(f"- {row['message']}\n" for row in shown_exceptions)
+            return self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown + exception_markdown
+
         result = {
             "generatedAt": snapshot["generatedAt"],
             "asOf": as_of.date().isoformat(),
             "lookaheadDays": parsed["lookaheadDays"],
             "milestones": sections,
-            "markdown": self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown,
-            "validation": self._validation_block(snapshot["validation"]),
+            "markdown": render_markdown(exceptions),
+            "validation": {**self._validation_block(findings), "exceptionCount": len(exceptions), "recordedExceptions": exceptions},
             "page": snapshot["page"],
             "source": snapshot["source"],
         }
@@ -3379,10 +3394,11 @@ class NativeTrackerReader:
                 section["detailCounts"] = {key: len(section[key]) for key in keys}
                 for key in keys:
                     section[key] = section[key][:3]
-            result["validation"]["findingCount"] = len(snapshot["validation"])
-            result["validation"]["findings"] = snapshot["validation"][:50]
+            result["validation"]["findingCount"] = len(findings)
+            result["validation"]["findings"] = findings[:50]
+            result["validation"]["recordedExceptions"] = exceptions[:3]
             result["detailsTruncated"] = True
-            result["markdown"] = self._render_milestone_markdown(sections, as_of, parsed["lookaheadDays"]) + audit_markdown
+            result["markdown"] = render_markdown(exceptions[:3])
         if self._json_size(result) > MAX_RESULT_BYTES:
             raise ReaderError("RESPONSE_TOO_LARGE", "The report exceeds the safe output limit even with summarized details. Run it for one milestone using milestoneId.")
         return result
