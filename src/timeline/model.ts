@@ -1,4 +1,4 @@
-import { clampTimelineLabelWidth, featureContributionParentIds } from './layout.ts';
+import { clampTimelineLabelWidth, featureContributionParentIds, timelineReleaseMembership } from './layout.ts';
 import type {
   CompletionState,
   CriticalPathSummary,
@@ -64,7 +64,7 @@ const DEPENDENCY_MODES = new Set<DependencyMode>(['finish-to-start', 'start-to-s
 const HARDNESS_LEVELS = new Set<RelationshipHardness>(['hard-serial', 'shared-resource', 'soft-coordination']);
 
 export function defaultTimelineStateFilters(): Pick<TimelineDocument['filters'], 'completionStates' | 'scheduleHealth' | 'trackerTypes'> {
-  return { completionStates: ['active'], scheduleHealth: ['on-track', 'at-risk', 'late'], trackerTypes: ['release', 'milestone', 'task', 'bug'] };
+  return { completionStates: ['active'], scheduleHealth: ['on-track', 'at-risk', 'late'], trackerTypes: ['release', 'milestone', 'feature', 'task', 'bug'] };
 }
 
 export function blockerMarkerKind(item: TimelineItem): 'Founder item' | 'Screen gap' | undefined {
@@ -124,9 +124,18 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
   const view = isRecord(value.view) ? value.view : {};
   const filters = isRecord(value.filters) ? value.filters : {};
   const rawSnapshot = isRecord(value.snapshot) ? value.snapshot : {};
-  const items = Array.isArray(rawSnapshot.items)
-    ? rawSnapshot.items.map(parseItem).filter((item): item is TimelineItem => item !== null)
-    : [];
+  const storedItems = Array.isArray(rawSnapshot.items) ? rawSnapshot.items : [];
+  const storedMilestones = Array.isArray(rawSnapshot.milestones) ? rawSnapshot.milestones : [];
+  const itemsById = new Map<string, TimelineItem>();
+  for (const raw of storedItems) {
+    const item = parseItem(raw);
+    if (item) itemsById.set(item.id, item);
+  }
+  for (const raw of storedMilestones) {
+    const item = parseItem(raw);
+    if (item?.primaryType === 'milestone' && !itemsById.has(item.id)) itemsById.set(item.id, item);
+  }
+  const items = [...itemsById.values()];
   const itemIds = new Set(items.map((item) => item.id));
   const relationships = Array.isArray(rawSnapshot.relationships)
     ? rawSnapshot.relationships
@@ -177,6 +186,8 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       fitToWidth: view.fitToWidth !== false,
       summaryRows: view.summaryRows !== false,
       featureSummaryRows: view.featureSummaryRows !== false,
+      ...(view.sort === 'name' || view.sort === 'date' ? { sort: view.sort } : {}),
+      ...(typeof view.dependencyLines === 'boolean' ? { dependencyLines: view.dependencyLines } : {}),
       ...(typeof view.labelWidth === 'number' && Number.isFinite(view.labelWidth)
         ? { labelWidth: clampTimelineLabelWidth(view.labelWidth) } : {}),
     },
@@ -281,6 +292,8 @@ export function timelineScopeSelection(
   if (!roots.length) return { itemIds: ids, memberIds, boundaryIds, roots };
 
   const legacyLaunch = roots.find((item) => item.primaryType === 'launch');
+  const releaseIds = new Set(roots.map((root) => root.id));
+  const placement = legacyLaunch ? undefined : timelineReleaseMembership(snapshot.items, snapshot.relationships);
   const featureParents = featureContributionParentIds(snapshot.items, snapshot.relationships);
   const itemTypes = new Map(snapshot.items.map((item) => [item.id, item.primaryType]));
   const children = new Map<string, string[]>();
@@ -315,9 +328,17 @@ export function timelineScopeSelection(
   while (pending.length) {
     for (const child of children.get(pending.pop()!) ?? []) {
       if (scopeIds.has(child)) continue;
+      const releases = placement?.work.get(child);
+      if (releases?.length && !releases.some((id) => releaseIds.has(id))) continue;
       scopeIds.add(child);
       memberIds.add(child);
       pending.push(child);
+    }
+  }
+  for (const [work, releases] of placement?.work ?? []) {
+    if (releases.length === 1 && releaseIds.has(releases[0]!) && !scopeIds.has(work)) {
+      memberIds.add(work);
+      scopeIds.add(work);
     }
   }
   for (const edge of active) {

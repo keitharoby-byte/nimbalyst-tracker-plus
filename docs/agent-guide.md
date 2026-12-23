@@ -924,6 +924,8 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   release ID, and release title. Explicit dates drive schedule calculations.
 - Use the `release-work` tag for work that belongs directly to a release and
   needs no feature link. Release placement and the other checks still apply.
+- Use the `release-tbd` tag to allow a release without a target date. The audit
+  lists the release once with its open-work count. Other checks still apply.
 - Put a reason in the optional text field `noReleaseReason` to record deliberate
   release deferral. Validation shows these rows as recorded exceptions, with
   their reasons. Add this field to the tracker types that need it, or map an
@@ -946,7 +948,7 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   after an authorized tracker edit to verify it.
 
 The workspace can set `rollupPolicy` in `.nimbalyst/tracker-plus.registry.json`.
-All three keys are optional. `directWorkMilestones` defaults to an empty list
+All keys are optional. `directWorkMilestones` defaults to an empty list
 and accepts exact milestone IDs, issue keys, or unique titles. It exempts work
 placed directly in those milestones from the release-count check when they
 have no release. The feature-link and other checks still apply.
@@ -957,6 +959,7 @@ same policy and registry override still apply.
 {
   "rollupPolicy": {
     "releaseWorkTag": "release-work",
+    "tbdReleaseTag": "release-tbd",
     "noReleaseReasonField": "noReleaseReason",
     "directWorkMilestones": ["Launch readiness"]
   }
@@ -1134,7 +1137,7 @@ Rules agents must preserve:
 ## Timeline view filters
 
 The **Filters** menu applies to Timeline and Graph. New timelines and **Reset**
-show open releases, milestones, tasks, and bugs at all schedule health levels.
+show open releases, milestones, features, tasks, and bugs at all schedule health levels.
 Enable other imported tracker types and finished or cancelled work in the menu.
 Selections are ORed within each group and ANDed across groups. Filters are saved
 with the Timeline and survive re-sync.

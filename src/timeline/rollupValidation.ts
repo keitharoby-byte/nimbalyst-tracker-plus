@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ValidationFinding } from './types';
+import type { RollupAuditRunner } from './rollupAuditCall';
 
 export interface RollupFinding extends ValidationFinding {
   references: { id: string; issueKey?: string | null; title: string }[];
@@ -17,8 +18,6 @@ export interface RollupAudit {
   revision: string;
 }
 
-export type RollupAuditRunner = (args: { cursor?: string }) => Promise<unknown>;
-
 function readAudit(value: unknown): RollupAudit {
   const page = value as RollupAudit & { error?: { message?: string } };
   if (page?.error) throw new Error(page.error.message || 'Roll-up validation could not run.');
@@ -28,7 +27,7 @@ function readAudit(value: unknown): RollupAudit {
   return page;
 }
 
-export function useRollupValidation(run: RollupAuditRunner | undefined, active: boolean, workspaceId?: string) {
+export function useRollupValidation(run: RollupAuditRunner | undefined, active: boolean, workspacePath?: string) {
   const [audit, setAudit] = useState<RollupAudit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -36,10 +35,11 @@ export function useRollupValidation(run: RollupAuditRunner | undefined, active: 
   useEffect(() => {
     setAudit(null);
     setError(null);
-  }, [workspaceId, run]);
+  }, [workspacePath, run]);
 
   useEffect(() => {
-    if (!run || !active) return undefined;
+    if (!run || !active || !workspacePath) return undefined;
+    const target = workspacePath;
     let stopped = false;
     let running = false;
     let refreshQueued = false;
@@ -52,7 +52,7 @@ export function useRollupValidation(run: RollupAuditRunner | undefined, active: 
       running = true;
       setBusy(true);
       try {
-        const page = readAudit(await run(cursor ? { cursor } : {}));
+        const page = readAudit(await run(target, cursor ? { cursor } : {}));
         if (stopped) return;
         setError(null);
         setAudit((previous) => {
@@ -60,8 +60,8 @@ export function useRollupValidation(run: RollupAuditRunner | undefined, active: 
           return cursor ? { ...page, findings: [...previous.findings, ...page.findings] } : previous;
         });
       } catch (cause) {
-        if (!stopped) setError(cause instanceof Error && !/invok/i.test(cause.message)
-          ? cause.message : 'Live validation is unavailable. Enable the Tracker+ projection backend and try again.');
+        if (!stopped) setError(cause instanceof Error ? cause.message
+          : typeof cause === 'string' ? cause : 'The tracker backend did not return a validation result.');
       } finally {
         running = false;
         if (!stopped) {
@@ -94,9 +94,10 @@ export function useRollupValidation(run: RollupAuditRunner | undefined, active: 
       requestRef.current = () => {};
       setBusy(false);
     };
-  }, [active, workspaceId, run]);
+  }, [active, workspacePath, run]);
 
-  return { audit, busy, error, refresh: () => requestRef.current(), loadMore: () => {
+  return { audit, busy, error: run && !workspacePath ? 'Open the timeline from a local tracker workspace to run live validation.' : error,
+    refresh: () => requestRef.current(), loadMore: () => {
     if (audit?.nextCursor) requestRef.current(audit.nextCursor);
   } };
 }

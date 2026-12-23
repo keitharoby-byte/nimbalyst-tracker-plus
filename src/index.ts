@@ -3,7 +3,7 @@ import type { EditorHostProps } from '@nimbalyst/extension-sdk';
 
 import React from 'react';
 import { TOOL_VALIDATE_ROLLUPS } from './backendFamilies';
-import type { RollupAuditRunner } from './timeline/rollupValidation';
+import { createRollupAuditRunner, type RollupAuditRunner } from './timeline/rollupAuditCall';
 import { TrackerTimeline } from './timeline/TrackerTimeline';
 import { timelineCollabAdapter } from './timeline/collab';
 import './timeline/styles.css';
@@ -19,7 +19,7 @@ export function activate(context: ExtensionContext): void {
   const ai = context.services.ai;
   if (ai) {
     const namespace = context.manifest.id.split('.').at(-1);
-    runRollupAudit = (args) => ai.callBackendTool(`${namespace}.${TOOL_VALIDATE_ROLLUPS}`, args);
+    runRollupAudit = createRollupAuditRunner(ai.callBackendTool.bind(ai), `${namespace}.${TOOL_VALIDATE_ROLLUPS}`);
   }
   console.log('Tracker+ extension activated');
 }

@@ -192,6 +192,8 @@ export interface TimelineDocument {
     summaryRows: boolean;
     featureSummaryRows: boolean;
     labelWidth?: number;
+    sort?: TimelineSort;
+    dependencyLines?: boolean;
   };
   filters: {
     includeUnscheduled: boolean;
@@ -206,6 +208,8 @@ export interface TimelineDocument {
   };
   snapshot: TimelineSnapshot;
 }
+
+export type TimelineSort = 'name' | 'date';
 
 export interface MilestoneSummary {
   validation: ValidationFinding[];

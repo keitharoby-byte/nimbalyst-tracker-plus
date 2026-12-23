@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createRollupAuditRunner, editorAuditWorkspace } from '../src/timeline/rollupAuditCall.ts';
 
 import {
   activeUnscheduledItems,
@@ -18,6 +19,58 @@ import {
   pullRequestReference,
   deliveryReferences,
 } from '../src/timeline/model.ts';
+
+test('the live audit routes through the editor workspace and preserves the cursor', async () => {
+  const calls = [];
+  const run = createRollupAuditRunner(async (...args) => { calls.push(args); }, 'example.validate');
+  const workspace = editorAuditWorkspace('C:\\Workspace\\Example');
+  await run(workspace, { cursor: 'next' });
+  assert.deepEqual(calls, [['example.validate', { cursor: 'next' }, 'C:\\Workspace\\Example']]);
+  assert.equal(editorAuditWorkspace('shared-document-id'), undefined);
+  assert.equal(editorAuditWorkspace('/workspace/example'), '/workspace/example');
+});
+
+test('milestones stored separately are included and deduplicated by ID', () => {
+  const row = (id, extra = {}) => ({ id, primaryType: 'milestone', title: id, ...extra });
+  const { snapshot, view, filters } = parseTimelineDocument(JSON.stringify({ version: 2,
+    view: { sort: 'date', dependencyLines: false }, snapshot: {
+      items: [row('both'), row('archived', { archived: true })],
+      milestones: [row('both'), row('separate'), row('archived'), row('index', { milestoneKind: 'index' }), row('boundary', { boundary: true })],
+    } }));
+  assert.deepEqual(snapshot.milestones.map((item) => item.id), ['both', 'separate']);
+  assert.equal(snapshot.items.filter((item) => item.id === 'both').length, 1);
+  assert.ok(snapshot.items.some((item) => item.id === 'separate'));
+  assert.ok(filters.trackerTypes.includes('feature'));
+  assert.equal(view.sort, 'date');
+  assert.equal(view.dependencyLines, false);
+  const saved = parseTimelineDocument(JSON.stringify({ version: 2, filters: { trackerTypes: ['task'] } }));
+  assert.deepEqual(saved.filters.trackerTypes, ['task']);
+});
+
+test('a release filter keeps a shared feature without pulling in another release’s work', () => {
+  const toItem = ([id, primaryType]) => ({ id, primaryType, title: id });
+  const toEdge = ([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active' });
+  const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [['a', 'release'], ['b', 'release'], ['feature', 'feature'], ['a-task', 'task'], ['b-task', 'task']].map(toItem),
+    relationships: [
+      ['feature', 'a', 'in-collection'], ['feature', 'b', 'in-collection'],
+      ['a-task', 'a', 'in-collection'], ['b-task', 'b', 'in-collection'],
+      ['a-task', 'feature', 'contributes-to'], ['b-task', 'feature', 'contributes-to'],
+    ].map(toEdge),
+  } }));
+  assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['a'] }).memberIds].sort(), ['a-task', 'feature']);
+});
+
+test('work linked to multiple features in one undated release still belongs to that release', () => {
+  const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [['release', 'release'], ['first', 'feature'], ['second', 'feature'], ['work', 'task']]
+      .map(([id, primaryType]) => ({ id, primaryType, title: id })),
+    relationships: [['first', 'release', 'in-collection'], ['second', 'release', 'in-collection'],
+      ['work', 'first', 'contributes-to'], ['work', 'second', 'contributes-to']]
+      .map(([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active' })),
+  } }));
+  assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['first', 'second', 'work']);
+});
 
 test('completion and schedule filters compose and pull request references stay safe', () => {
   const document = parseTimelineDocument(JSON.stringify({

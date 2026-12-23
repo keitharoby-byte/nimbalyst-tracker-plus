@@ -385,9 +385,10 @@ dependent, attached to the bar ends that `dependencyMode` names. Soft
 coordination is dashed. Selecting a row highlights its arrows.
 
 **Filters** has multi-select controls for Completion, Schedule health, and
-Tracker type. New timelines and **Reset** show open releases, milestones, tasks,
-and bugs. Enable other row types, including features, and finished or cancelled
-work as needed. Filters apply to Timeline and Graph and survive a tracker re-sync.
+Tracker type. New timelines and **Reset** show open releases, milestones,
+features, tasks, and bugs. Enable other row types and finished or cancelled work as
+needed. Saved type selections survive a tracker re-sync. The Timeline display
+menu sorts top-level rows by name or target date and can hide dependency lines.
 
 In the Timeline, a **links** count on an open row opens its links to hidden
 items. Founder items and screen gaps are marker-only types. Open blockers of
