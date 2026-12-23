@@ -63,6 +63,16 @@ const RELATIONSHIP_STATES = new Set<RelationshipState>([
 const DEPENDENCY_MODES = new Set<DependencyMode>(['finish-to-start', 'start-to-start', 'finish-to-finish', 'start-to-finish']);
 const HARDNESS_LEVELS = new Set<RelationshipHardness>(['hard-serial', 'shared-resource', 'soft-coordination']);
 
+export function defaultTimelineStateFilters(): Pick<TimelineDocument['filters'], 'completionStates' | 'scheduleHealth' | 'trackerTypes'> {
+  return { completionStates: ['active'], scheduleHealth: ['on-track', 'at-risk', 'late'], trackerTypes: ['release', 'milestone', 'task', 'bug'] };
+}
+
+export function blockerMarkerKind(item: TimelineItem): 'Founder item' | 'Screen gap' | undefined {
+  if (item.primaryType === 'founder-item') return 'Founder item';
+  if (item.primaryType === 'surface-gap' || item.primaryType === 'screen-gap') return 'Screen gap';
+  return undefined;
+}
+
 export const RELATIONSHIP_LABELS: Record<RelationshipType, { forward: string; inverse: string }> = {
   'part-of-launch': { forward: 'Part of launch', inverse: 'Contains launch member' },
   'in-collection': { forward: 'In collection', inverse: 'Has item' },
@@ -86,8 +96,7 @@ export function emptyTimelineDocument(): TimelineDocument {
     view: { mode: 'timeline', zoom: 'week', showUnscheduled: true, compactRows: true, fitToWidth: true, summaryRows: true, featureSummaryRows: true },
     filters: {
       includeUnscheduled: true,
-      completionStates: ['active', 'complete'],
-      scheduleHealth: ['on-track', 'at-risk', 'late'],
+      ...defaultTimelineStateFilters(),
     },
     snapshot: {
       generatedAt: null,
@@ -173,8 +182,9 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
     },
     filters: {
       includeUnscheduled: filters.includeUnscheduled !== false,
-      completionStates: enumArray(filters.completionStates, COMPLETION_STATES, ['active', 'complete']),
+      completionStates: enumArray(filters.completionStates, COMPLETION_STATES, ['active']),
       scheduleHealth: enumArray(filters.scheduleHealth, SCHEDULE_HEALTH, ['on-track', 'at-risk', 'late']),
+      trackerTypes: Array.isArray(filters.trackerTypes) ? [...new Set(stringArray(filters.trackerTypes))] : defaultTimelineStateFilters().trackerTypes,
       ...(typeof filters.from === 'string' ? { from: filters.from } : {}),
       ...(typeof filters.to === 'string' ? { to: filters.to } : {}),
       ...(Array.isArray(filters.releases) ? { releases: stringArray(filters.releases) } : {}),
@@ -204,9 +214,12 @@ export function deriveTimelineRange(items: TimelineItem[]): { start: number; end
 }
 
 export function isComplete(item: TimelineItem): boolean {
+  const status = String(item.status ?? item.workflow ?? '').trim().toLowerCase();
+  if (item.primaryType === 'founder-item' && ['approved', 'decided', 'answered', 'withdrawn', 'superseded'].includes(status)) return true;
+  if (!item.statusCategory && status === 'canceled') return true;
   return item.isComplete ?? (item.statusCategory
     ? ['done', 'cancelled'].includes(item.statusCategory)
-    : COMPLETE_WORKFLOWS.has(String(item.workflow ?? '').toLowerCase()));
+    : COMPLETE_WORKFLOWS.has(status));
 }
 
 function matchesCompletion(item: TimelineItem, states: readonly CompletionState[]): boolean {
@@ -214,8 +227,36 @@ function matchesCompletion(item: TimelineItem, states: readonly CompletionState[
 }
 
 export function itemMatchesFilters(item: TimelineItem, filters: TimelineDocument['filters']): boolean {
-  return matchesCompletion(item, filters.completionStates)
+  return !item.archived && !blockerMarkerKind(item) && filters.trackerTypes.includes(item.primaryType)
+    && matchesCompletion(item, filters.completionStates)
     && filters.scheduleHealth.includes(item.scheduleHealth);
+}
+
+export type RowRelationship = { edge: TimelineRelationship; inverse: boolean };
+
+export function timelineRowRelationships(items: TimelineItem[], relationships: TimelineRelationship[], visibleIds: ReadonlySet<string>) {
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+  const links = new Map<string, RowRelationship[]>();
+  const markers = new Map<string, TimelineItem[]>();
+  for (const edge of relationships) {
+    for (const inverse of [false, true]) {
+      const rowId = inverse ? edge.targetId : edge.sourceId;
+      const hiddenId = inverse ? edge.sourceId : edge.targetId;
+      if (!visibleIds.has(rowId) || visibleIds.has(hiddenId)) continue;
+      const row = itemsById.get(rowId);
+      if (!row || isComplete(row)) continue;
+      const entries = links.get(rowId) ?? [];
+      entries.push({ edge, inverse });
+      links.set(rowId, entries);
+      if (inverse || edge.relationshipType !== 'depends-on' || !['active', 'blocked'].includes(edge.state)) continue;
+      const blocker = itemsById.get(hiddenId);
+      if (!blocker || blocker.archived || !blockerMarkerKind(blocker) || isComplete(blocker)) continue;
+      const blockers = markers.get(rowId) ?? [];
+      if (!blockers.some((item) => item.id === blocker.id)) blockers.push(blocker);
+      markers.set(rowId, blockers);
+    }
+  }
+  return { links, markers };
 }
 
 export function releaseFilterOptions(items: TimelineItem[], completionStates: readonly CompletionState[]): TimelineItem[] {

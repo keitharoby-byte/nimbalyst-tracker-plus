@@ -10,6 +10,10 @@ import type { ContainedRow, RowAnchor } from './layout';
 import {
   RELATIONSHIP_LABELS,
   activeUnscheduledItems,
+  blockerMarkerKind,
+  defaultTimelineStateFilters,
+  timelineRowRelationships,
+  type RowRelationship,
   calculateCriticalPath,
   contextualDependencies,
   dayNumber,
@@ -17,6 +21,7 @@ import {
   deriveTimelineRange,
   emptyTimelineDocument,
   itemMatchesFilters,
+  isComplete,
   timelineScopeSelection,
   releaseFilterOptions,
   itemReference,
@@ -59,6 +64,8 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
   const [document, setDocument] = useState<TimelineDocument>(documentRef.current);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedLinks, setSelectedLinks] = useState<{ id: string; entries: RowRelationship[] } | null>(null);
+  const selectItem = useCallback((id: string | null) => { setSelectedLinks(null); setSelectedId(id); }, []);
   const [highlightCriticalPath, setHighlightCriticalPath] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -156,10 +163,17 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
       ...current,
       filters: {
         ...current.filters,
-        completionStates: ['active', 'complete'],
-        scheduleHealth: ['on-track', 'at-risk', 'late'],
+        ...defaultTimelineStateFilters(),
       },
     }));
+  }, [updateDocument]);
+
+  const toggleTrackerType = useCallback((type: string) => {
+    updateDocument((current) => {
+      const types = current.filters.trackerTypes;
+      return { ...current, filters: { ...current.filters, trackerTypes: types.includes(type)
+        ? types.filter((value) => value !== type) : [...types, type] } };
+    });
   }, [updateDocument]);
 
   const setReleaseFilter = useCallback((releases: string[]) => {
@@ -226,11 +240,9 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
     [document.snapshot.items, selectedId],
   );
 
-  useEffect(() => {
-    if (document.view.mode !== 'report' && selectedId && !filteredItems.some((item) => item.id === selectedId)) {
-      setSelectedId(null);
-    }
-  }, [document.view.mode, filteredItems, selectedId]);
+  const trackerTypeOptions = useMemo(() => [...new Set(document.snapshot.items
+    .filter((item) => !item.archived && !blockerMarkerKind(item))
+    .map((item) => item.primaryType))].sort((a, b) => a.localeCompare(b)), [document.snapshot]);
 
   const loadError = sharedDoc ? sharedError : error?.message;
   if (loadError) return <div className="nt-error">{loadError}</div>;
@@ -274,6 +286,9 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
               <ViewFilters
                 completionStates={document.filters.completionStates}
                 scheduleHealth={document.filters.scheduleHealth}
+                trackerTypes={document.filters.trackerTypes}
+                trackerTypeOptions={trackerTypeOptions}
+                onToggleType={toggleTrackerType}
                 visibleCount={filteredItems.length}
                 totalCount={snapshot.items.length}
                 onToggleCompletion={toggleCompletionFilter}
@@ -383,17 +398,17 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
           {snapshot.items.length === 0 ? (
             <EmptyState shared={Boolean(sharedDoc)} />
           ) : document.view.mode === 'timeline' ? (
-            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} containmentParents={containmentParents} contextDependencies={contextDependencies} contributorCounts={contributorCounts} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} collapsedIds={collapsedIds} onToggleRollup={toggleRollup} onSelect={setSelectedId} selectedId={selectedId} />
+            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} containmentParents={containmentParents} contextDependencies={contextDependencies} contributorCounts={contributorCounts} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} collapsedIds={collapsedIds} onToggleRollup={toggleRollup} onSelect={selectItem} onShowLinks={(id, entries) => { setSelectedLinks({ id, entries }); setSelectedId(id); }} selectedId={selectedId} />
           ) : document.view.mode === 'graph' ? (
-            <GraphView items={filteredItems} relationships={snapshot.relationships} onSelect={(id) => { setShowValidation(false); setSelectedId(id); }} selectedId={selectedId} />
+            <GraphView items={filteredItems} relationships={snapshot.relationships} onSelect={(id) => { setShowValidation(false); selectItem(id); }} selectedId={selectedId} />
           ) : (
-            <ReportView document={document} criticalPath={criticalPath} scopedSlack={scopedPath?.slackById} onSelect={setSelectedId} />
+            <ReportView document={document} criticalPath={criticalPath} scopedSlack={scopedPath?.slackById} onSelect={selectItem} />
           )}
         </section>
         {validationOpen ? <RollupValidationDrawer {...liveValidation} available={Boolean(runRollupAudit)}
           snapshotFindings={snapshot.validation} onClose={() => setShowValidation(false)}
-          onSelect={(id) => { setShowValidation(false); setSelectedId(id); }} />
-          : selected && <ItemDetails item={selected} relationships={snapshot.relationships} items={snapshot.items} contextDependencies={contextDependencies.get(selected.id)} criticalSlack={scopedPath ? scopedPath.slackById.get(selected.id) : selected.criticalPathSlackDays} onSelect={setSelectedId} onClose={() => setSelectedId(null)} />}
+          onSelect={(id) => { setShowValidation(false); selectItem(id); }} />
+          : selected && <ItemDetails item={selected} relationships={snapshot.relationships} items={snapshot.items} contextDependencies={contextDependencies.get(selected.id)} hiddenLinks={selectedLinks?.id === selected.id ? selectedLinks.entries : undefined} criticalSlack={scopedPath ? scopedPath.slackById.get(selected.id) : selected.criticalPathSlackDays} onSelect={selectItem} onClose={() => selectItem(null)} />}
       </main>
     </div>
   );
@@ -434,16 +449,23 @@ function ReleaseFilter({ options, selected, legacyLaunch, onChange }: {
   );
 }
 
-function ViewFilters({ completionStates, scheduleHealth, visibleCount, totalCount, onToggleCompletion, onToggleSchedule, onReset }: {
+function ViewFilters({ completionStates, scheduleHealth, trackerTypes, trackerTypeOptions, onToggleType, visibleCount, totalCount, onToggleCompletion, onToggleSchedule, onReset }: {
   completionStates: CompletionState[];
   scheduleHealth: ScheduleHealth[];
+  trackerTypes: string[];
+  trackerTypeOptions: string[];
+  onToggleType: (type: string) => void;
   visibleCount: number;
   totalCount: number;
   onToggleCompletion: (state: CompletionState) => void;
   onToggleSchedule: (state: ScheduleHealth) => void;
   onReset: () => void;
 }) {
-  const isFiltered = completionStates.length !== 2 || scheduleHealth.length !== 3;
+  const defaults = defaultTimelineStateFilters();
+  const canReset = completionStates.length !== 1 || !completionStates.includes('active')
+    || scheduleHealth.length !== defaults.scheduleHealth.length
+    || trackerTypes.length !== defaults.trackerTypes.length || defaults.trackerTypes.some((type) => !trackerTypes.includes(type));
+  const isFiltered = completionStates.length !== 2 || scheduleHealth.length !== 3 || trackerTypeOptions.some((type) => !trackerTypes.includes(type));
   return (
     <details className="nt-filter-menu">
       <summary className={isFiltered ? 'active' : ''}>Filters <span>{visibleCount}/{totalCount}</span></summary>
@@ -453,7 +475,7 @@ function ViewFilters({ completionStates, scheduleHealth, visibleCount, totalCoun
           {(['active', 'complete'] as CompletionState[]).map((state) => (
             <label key={state}>
               <input type="checkbox" checked={completionStates.includes(state)} onChange={() => onToggleCompletion(state)} />
-              <span>{state === 'active' ? 'Active' : 'Complete'}</span>
+              <span>{state === 'active' ? 'Open' : 'Finished or cancelled'}</span>
             </label>
           ))}
         </fieldset>
@@ -466,7 +488,14 @@ function ViewFilters({ completionStates, scheduleHealth, visibleCount, totalCoun
             </label>
           ))}
         </fieldset>
-        <button type="button" onClick={onReset} disabled={!isFiltered}>Show all states</button>
+        {trackerTypeOptions.length > 0 && <fieldset className="nt-type-filters">
+          <legend>Tracker type</legend>
+          {trackerTypeOptions.map((type) => <label key={type}>
+            <input type="checkbox" checked={trackerTypes.includes(type)} onChange={() => onToggleType(type)} />
+            <span>{titleCase(type.replaceAll('-', ' '))}</span>
+          </label>)}
+        </fieldset>}
+        <button type="button" onClick={onReset} disabled={!canReset}>Reset</button>
       </div>
     </details>
   );
@@ -507,7 +536,7 @@ function EmptyState({ shared }: { shared: boolean }) {
   );
 }
 
-function TimelineView({ items, allItems, relationships, containmentParents, contextDependencies, contributorCounts, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, collapsedIds, onToggleRollup, selectedId, onSelect }: {
+function TimelineView({ items, allItems, relationships, containmentParents, contextDependencies, contributorCounts, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, collapsedIds, onToggleRollup, selectedId, onSelect, onShowLinks }: {
   items: TimelineItem[];
   allItems: TimelineItem[];
   relationships: TimelineRelationship[];
@@ -527,6 +556,7 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
   onToggleRollup: (id: string) => void;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onShowLinks: (id: string, entries: RowRelationship[]) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -535,11 +565,17 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
   const labelMax = viewportWidth > 0 ? clampTimelineLabelWidth(viewportWidth - 100) : TIMELINE_LABEL_WIDTH.max;
   const labelWidth = Math.min(dragLabelWidth ?? savedLabelWidth, labelMax);
   const proposedLabelWidth = (width: number) => Math.min(clampTimelineLabelWidth(width), labelMax);
-  const rows = useMemo<ContainedRow[]>(() => summaryRows
-    ? timelineSummaryRows(items, containmentParents)
-    : items.filter(hasTimelineDates).map((item, index) => ({ item, depth: 0, childCount: 0, lastIndex: index, nestedLevels: 0, rails: [] })),
-  [items, containmentParents, summaryRows]);
+  const rows = useMemo<ContainedRow[]>(() => {
+    const linkedIds = new Set(relationships.flatMap((edge) => [edge.sourceId, edge.targetId]));
+    const required = new Set(items.filter((item) => linkedIds.has(item.id) || item.primaryType !== 'task' || isComplete(item)).map((item) => item.id));
+    return summaryRows
+      ? timelineSummaryRows(items, containmentParents, required)
+      : items.filter((item) => hasTimelineDates(item) || required.has(item.id))
+        .map((item, index) => ({ item, depth: 0, childCount: 0, lastIndex: index, nestedLevels: 0, rails: [] }));
+  }, [items, relationships, containmentParents, summaryRows]);
   const visibleRows = useMemo(() => visibleContainedRows(rows, collapsedIds), [rows, collapsedIds]);
+  const rowRelationships = useMemo(() => timelineRowRelationships(allItems, relationships,
+    new Set(visibleRows.map(({ row }) => row.item.id))), [allItems, relationships, visibleRows]);
   const rowItems = useMemo(() => rows.map((row) => row.item), [rows]);
   const rowIds = useMemo(() => new Set(rowItems.map((item) => item.id)), [rowItems]);
   const undated = items.filter((item) => !rowIds.has(item.id) && !hasTimelineDates(item));
@@ -668,6 +704,8 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
           const { item } = row;
           const context = contextDependencies.get(item.id);
           const contributors = contributorCounts.get(item.id);
+          const hiddenLinks = rowRelationships.links.get(item.id);
+          const blockers = rowRelationships.markers.get(item.id);
           const entry = geometry[index];
           const isCriticalPath = criticalIds.has(item.id);
           const isSummary = row.childCount > 0;
@@ -699,9 +737,17 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
                   {isCriticalPath && <span className="nt-critical-badge">critical path</span>}
                   {contributors !== undefined && <span className="nt-contributor-badge">{contributors} {contributors === 1 ? 'contributor' : 'contributors'}</span>}
                 </button>
+                {hiddenLinks && <button type="button" className="nt-hidden-links" title="Show links to hidden tracker items"
+                  onClick={() => onShowLinks(item.id, hiddenLinks)}>{hiddenLinks.length} {hiddenLinks.length === 1 ? 'link' : 'links'}</button>}
               </div>
               <div className={`nt-grid-row ${isCriticalPath ? 'nt-critical-path-item' : ''} ${isSummary ? 'nt-summary-row' : ''} ${isSummaryChild ? 'nt-summary-child' : ''}`} style={{ width: gridWidth, '--nt-day-width': `${pxPerDay}px` } as React.CSSProperties} onClick={() => onSelect(item.id)}>
-                {!entry && <span className="nt-undated-label">No dates</span>}
+                {!entry && !blockers && <span className="nt-undated-label">No dates</span>}
+                {blockers && <div className="nt-blocker-markers">
+                  {blockers.map((blocker) => <button key={blocker.id} type="button" className="nt-blocker-marker"
+                    title={blocker.title} onClick={(event) => { event.stopPropagation(); onSelect(blocker.id); }}>
+                    {blockerMarkerKind(blocker)} <span>{itemReference(blocker)}</span>
+                  </button>)}
+                </div>}
                 {isSummary && entry && (
                   <div className={`nt-rollup health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: entry.rollupLeft, width: entry.rollupRight - entry.rollupLeft }} title={`${item.title}: contains ${row.childCount} item${row.childCount === 1 ? '' : 's'}${item.progress == null ? '' : `, ${Math.round(item.progress)}% complete`}`}>
                     <span><i style={{ width: `${item.progress ?? 0}%` }} /></span>
@@ -965,11 +1011,12 @@ function ValidationPanel({ findings, onSelect }: { findings: ValidationFinding[]
   );
 }
 
-function ItemDetails({ item, relationships, items, contextDependencies, criticalSlack, onSelect, onClose }: {
+function ItemDetails({ item, relationships, items, contextDependencies, hiddenLinks, criticalSlack, onSelect, onClose }: {
   item: TimelineItem;
   relationships: TimelineRelationship[];
   items: TimelineItem[];
   contextDependencies?: string[];
+  hiddenLinks?: RowRelationship[];
   criticalSlack?: number | null;
   onSelect: (id: string) => void;
   onClose: () => void;
@@ -993,6 +1040,9 @@ function ItemDetails({ item, relationships, items, contextDependencies, critical
         <button className="nt-details-close" onClick={onClose} aria-label="Hide item details" title="Hide item details">×</button>
       </div>
       <h2>{item.title}</h2>
+      {hiddenLinks && <RelationshipList heading={`Links to hidden items (${hiddenLinks.length})`}
+        entries={hiddenLinks} itemsById={itemsById} onSelect={onSelect} />}
+      {!hiddenLinks && <>
       <div className="nt-tracker-reference">
         <span>Tracker item</span>
         {trackerReference
@@ -1030,6 +1080,7 @@ function ItemDetails({ item, relationships, items, contextDependencies, critical
       {item.riskReasons.length > 0 && <ReasonList title="Risk rationale" entries={item.riskReasons} />}
       {contextDependencies && <ReasonList title="Dependencies to selected work" entries={contextDependencies} />}
       <RelationshipList entries={incidentRelationships} itemsById={itemsById} onSelect={onSelect} />
+      </>}
     </aside>
   );
 }
@@ -1042,14 +1093,15 @@ function ReasonList({ title, entries }: { title: string; entries: string[] }) {
   return <div className="nt-reason-list"><h3>{title}</h3><ul>{entries.map((entry) => <li key={entry}>{entry}</li>)}</ul></div>;
 }
 
-function RelationshipList({ entries, itemsById, onSelect }: {
-  entries: Array<{ edge: TimelineRelationship; inverse: boolean }>;
+function RelationshipList({ entries, itemsById, onSelect, heading = 'Normalized relationships' }: {
+  entries: RowRelationship[];
+  heading?: string;
   itemsById: Map<string, TimelineItem>;
   onSelect: (id: string) => void;
 }) {
   if (!entries.length) return null;
   return (
-    <div className="nt-relationship-list"><h3>Normalized relationships</h3><p className="nt-relationship-note">Each edge is stored once; the label below is derived for this item's side of that edge.</p>{entries.map(({ edge, inverse }) => {
+    <div className="nt-relationship-list"><h3>{heading}</h3>{entries.map(({ edge, inverse }) => {
       const id = inverse ? edge.sourceId : edge.targetId;
       const linked = itemsById.get(id);
       const titleValue = linked?.title || (inverse ? edge.sourceTitle || edge.sourceIssueKey : edge.targetTitle || edge.targetIssueKey) || id;

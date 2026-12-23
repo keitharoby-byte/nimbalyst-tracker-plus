@@ -5,9 +5,11 @@ import {
   activeUnscheduledItems,
   calculateCriticalPath,
   contextualDependencies,
+  defaultTimelineStateFilters,
   derivedMilestoneProgress,
   effectiveDeliverableProgress,
   itemMatchesFilters,
+  timelineRowRelationships,
   timelineScopeSelection,
   releaseFilterOptions,
   milestoneSummaries,
@@ -64,8 +66,31 @@ test('completion and schedule filters compose and pull request references stay s
     url: null,
   });
   const legacy = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: { items: [] } }));
-  assert.deepEqual(legacy.filters.completionStates, ['active', 'complete']);
+  assert.deepEqual(legacy.filters.completionStates, ['active']);
   assert.deepEqual(legacy.filters.scheduleHealth, ['on-track', 'at-risk', 'late']);
+});
+
+test('tracker types default to core rows and hidden links retain their direction and open blockers', () => {
+  const document = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [
+      ['work', 'task', 'open'], ['done', 'bug', 'done'], ['plan', 'plan', 'open'],
+      ['founder', 'founder-item', 'waiting-founder'], ['approved', 'founder-item', 'approved'],
+      ['decided', 'founder-item', 'decided'], ['gap', 'surface-gap', 'open'], ['cancelled', 'task', 'cancelled'],
+    ].map(([id, primaryType, status]) => ({ id, primaryType, status, title: id, ...(['approved', 'decided'].includes(id) ? { isComplete: false } : {}) })),
+    relationships: [
+      ['done', 'related', 'work'], ['work', 'depends-on', 'founder'], ['work', 'depends-on', 'approved'],
+      ['work', 'depends-on', 'gap'], ['work', 'related', 'plan'], ['work', 'depends-on', 'decided'],
+    ].map(([sourceId, relationshipType, targetId], index) => ({ id: String(index), sourceId, relationshipType, targetId, state: 'active' })),
+  } }));
+  const { items, relationships } = document.snapshot;
+  const visible = (filters) => items.filter((item) => itemMatchesFilters(item, filters)).map((item) => item.id);
+  assert.deepEqual(visible(document.filters), ['work']);
+  assert.deepEqual(visible({ ...document.filters, trackerTypes: ['task', 'plan', 'founder-item', 'surface-gap'], completionStates: ['active', 'complete'] }), ['work', 'plan', 'cancelled']);
+  assert.deepEqual(visible({ ...document.filters, ...defaultTimelineStateFilters() }), ['work']);
+  const { links, markers } = timelineRowRelationships(items, relationships, new Set(['work']));
+  assert.equal(links.get('work').length, 6);
+  assert.equal(links.get('work')[0].inverse, true);
+  assert.deepEqual(markers.get('work').map((item) => item.id), ['founder', 'gap']);
 });
 
 test('saved title widths round-trip and stay within the resize bounds', () => {

@@ -142,12 +142,12 @@ export function hasTimelineDates(item: TimelineItem): boolean {
 }
 
 /** Keep undated tasks and bugs with their visible roll-up so they can be collapsed with it. */
-export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>): ContainedRow[] {
+export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>, required: ReadonlySet<string> = new Set()): ContainedRow[] {
   const visibleIds = new Set(items.map((item) => item.id));
   const shown = new Set<string>();
   for (const item of items) {
     let parent = parents.get(item.id);
-    if (!hasTimelineDates(item)) {
+    if (!hasTimelineDates(item) && !required.has(item.id)) {
       if (item.primaryType !== 'task' && item.primaryType !== 'bug') continue;
       while (parent !== undefined && !visibleIds.has(parent)) parent = parents.get(parent);
       if (parent === undefined) continue;

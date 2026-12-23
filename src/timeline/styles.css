@@ -45,6 +45,7 @@
 .nt-filter-popover label { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--nim-text); font-size: 10px; cursor: pointer; }
 .nt-filter-popover label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nt-filter-popover input { accent-color: var(--nim-primary); }
+.nt-filter-popover .nt-type-filters { max-height: 190px; overflow-y: auto; }
 .nt-filter-popover > button { justify-self: start; padding: 4px 7px; color: var(--nim-text); border: 1px solid var(--nim-border); border-radius: 6px; background: var(--nim-bg); cursor: pointer; font-size: 9px; }
 .nt-filter-popover > button:disabled { opacity: .45; cursor: default; }
 .nt-release-filter .nt-filter-popover { width: min(360px, 65vw); }
@@ -123,6 +124,11 @@
 .nt-row-select { display: flex; flex: 1; min-width: 0; align-self: stretch; align-items: center; gap: 10px; padding: 0; text-align: left; color: var(--nim-text); background: transparent; border: 0; cursor: pointer; }
 .show-summary-rows .nt-row-label { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 3px; }
 .show-summary-rows .nt-row-select { grid-column: 2; grid-row: 1; }
+.nt-hidden-links { flex: none; grid-column: 3; grid-row: 1; margin-inline-start: 4px; padding: 2px 5px; border: 1px solid var(--nim-border); border-radius: 4px; background: var(--nim-bg-secondary); color: var(--nim-text); white-space: nowrap; font-size: 10px; cursor: pointer; }
+.show-summary-rows .nt-row-label:has(.nt-hidden-links) { grid-template-columns: 24px minmax(0, 1fr) auto; }
+.nt-blocker-markers { position: absolute; z-index: 2; inset-inline-start: 0; top: 0; display: flex; gap: 4px; width: max-content; max-width: 100%; overflow-x: auto; }
+.nt-blocker-marker { flex: none; padding: 1px 5px; border: 1px solid var(--nt-at-risk); border-radius: 4px; background: var(--nim-bg-secondary); color: var(--nim-text); white-space: nowrap; font-size: 9px; cursor: pointer; }
+.nt-blocker-marker span { color: var(--nim-text-muted); }
 .nt-rollup-toggle { display: grid; grid-column: 1; grid-row: 1; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--nim-text-muted); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }
 .nt-rollup-toggle:hover { color: var(--nim-text); background: var(--nim-bg-tertiary); }
 .nt-rollup-toggle i { width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateX(-1px) rotate(-45deg); }

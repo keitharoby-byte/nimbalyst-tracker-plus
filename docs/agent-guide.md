@@ -1105,15 +1105,16 @@ Rules agents must preserve:
 
 ## Timeline view filters
 
-The **Filters** menu applies to Timeline and Graph. Completion options are
-`Active` and `Complete`; schedule options are `On track`, `At risk`, and
-`Late`. Multiple selections are ORed inside a group and the two groups are
-ANDed together.
+The **Filters** menu applies to Timeline and Graph. New timelines and **Reset**
+show open releases, milestones, tasks, and bugs at all schedule health levels.
+Enable other imported tracker types and finished or cancelled work in the menu.
+Selections are ORed within each group and ANDed across groups. Filters are saved
+with the Timeline and survive re-sync.
 
-For example, selecting `Active`, `On track`, and `At risk` shows active work
-whose schedule is either on track or at risk. Deselecting `Complete` hides
-finished work without changing its native status. Filters are document view
-preferences, survive re-sync, and never mutate tracker items.
+Open Timeline rows show a count of relationships to hidden rows. Open founder
+items and screen gaps are shown as markers on their dependents when the
+dependency is active or blocked. Finished founder items, including decided and
+approved items, can still be inspected through their relationship links.
 
 The Launch selector adds a document-only `filters.launch` value. It shows the
 launch, active depth-one members, and non-membership context as dashed boundary
