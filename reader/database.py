@@ -236,72 +236,28 @@ class NativeTrackerReader:
                     data = self._parse_data(row)
                     link_rows.append((row, self._flatten_custom_fields(data)))
 
-                if link_rows:
-                    endpoint_ids: set[str] = set()
-                    for _row, fields in link_rows:
-                        endpoint_ids.update(
-                            target["itemId"]
-                            for field_name in ("sourceItem", "targetItem")
-                            for target in self._relationship_targets(fields.get(field_name))
-                        )
-                    ordered_endpoint_ids = sorted(endpoint_ids)
-                    if ordered_endpoint_ids:
-                        placeholders = ",".join("?" for _item_id in ordered_endpoint_ids)
-                        rows = connection.execute(
-                            f"""
-                            SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                            FROM tracker_items
-                            WHERE workspace = ?
-                              AND deleted_at IS NULL
-                              AND type <> 'timeline-link'
-                              AND (
-                                id IN ({placeholders})
-                                OR issue_key IN ({placeholders})
-                                OR (type = 'milestone' AND archived = 0)
-                                OR (type = 'release' AND archived = 0)
-                                OR (type = 'timeline-item' AND archived = 0)
-                                OR (archived = 0 AND CASE WHEN json_valid(data) THEN
-                                    COALESCE(json_extract(data, '$.collection'), json_extract(data, '$.customFields.collection')) IS NOT NULL
-                                    ELSE 0 END)
-                              )
-                            ORDER BY updated DESC, id ASC
-                            LIMIT ?
-                            """,
-                            (
-                                parsed["workspacePath"],
-                                *ordered_endpoint_ids,
-                                *ordered_endpoint_ids,
-                                parsed["maxItems"] + 1,
-                            ),
-                        ).fetchall()
-                    else:
-                        rows = connection.execute(
-                            """
-                            SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                            FROM tracker_items
-                            WHERE workspace = ?
-                              AND deleted_at IS NULL
-                              AND archived = 0
-                              AND type IN ('milestone', 'release', 'timeline-item')
-                            ORDER BY updated DESC, id ASC
-                            LIMIT ?
-                            """,
-                            (parsed["workspacePath"], parsed["maxItems"] + 1),
-                        ).fetchall()
-                else:
-                    rows = connection.execute(
-                        """
-                        SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                        FROM tracker_items
-                        WHERE workspace = ?
-                          AND deleted_at IS NULL
-                          AND archived = 0
-                          AND type <> 'timeline-link'
-                        ORDER BY updated DESC, id ASC
-                        LIMIT ?
-                        """,
-                        (parsed["workspacePath"], parsed["maxItems"] + 1),
-                    ).fetchall()
+                endpoint_ids = {
+                    target["itemId"]
+                    for _, fields in link_rows
+                    for field in ("sourceItem", "targetItem")
+                    for target in self._relationship_targets(fields.get(field))
+                }
+                # Include every live tracker type. Archived rows may only be present as
+                # evidence when a selected native relationship explicitly names them.
+                endpoint_json = json.dumps(sorted(endpoint_ids))
+                rows = connection.execute(
+                    """
+                    WITH endpoints AS (SELECT value FROM json_each(?))
+                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                    FROM tracker_items
+                    WHERE workspace = ? AND deleted_at IS NULL AND type <> 'timeline-link'
+                      AND (archived = 0 OR id IN endpoints OR issue_key IN endpoints)
+                    ORDER BY CASE WHEN id IN endpoints OR issue_key IN endpoints
+                                  OR type IN ('milestone', 'release', 'timeline-item') THEN 0 ELSE 1 END,
+                             updated DESC, id ASC LIMIT ?
+                    """,
+                    (endpoint_json, parsed["workspacePath"], parsed["maxItems"] + 1),
+                ).fetchall()
         except ReaderError:
             raise
         except sqlite3.OperationalError as error:
@@ -4137,6 +4093,12 @@ class NativeTrackerReader:
         workflow = status
         status_category = getattr(self, "_status_categories", {}).get((primary_type, (status or "").strip().lower()))
         complete = status_category in {"done", "cancelled"} if status_category else self._is_complete({"workflow": workflow})
+        if primary_type == "founder-item" and (status or "").strip().lower() in {
+            "approved", "decided", "answered", "withdrawn", "superseded",
+        }:
+            complete = True
+        elif not status_category and (status or "").strip().lower() == "canceled":
+            complete = True
         tags = fields.get("tags")
         is_index = primary_type == "milestone" and (
             fields.get("milestoneKind") == "index" or isinstance(tags, list) and "milestone-index" in tags
@@ -4321,7 +4283,7 @@ class NativeTrackerReader:
 
         for field in ("sourceItem", "targetItem", "collection", "items", "blocks", "blockers", "implements",
                       "waitingOn", "related", "sourceItems", "milestone", "deliverables", "entryEvidence",
-                      "exitEvidence", "evidenceSources"):
+                      "exitEvidence", "evidenceSources", "dependsOn", "blocks"):
             if field in fields:
                 fields[field] = resolve(fields[field])
         return fields
@@ -4479,6 +4441,8 @@ class NativeTrackerReader:
         # each item rather than as a timeline-link row.
         inline_specs = {
             "blockers": ("depends-on", False, "hard-serial", True),
+            "dependsOn": ("depends-on", False, "hard-serial", False),
+            "blocks": ("depends-on", True, "hard-serial", False),
             "waitingOn": ("depends-on", False, "soft-coordination", True),
             "related": ("related", False, None, True),
             "sourceItems": ("evidences", True, None, True),
@@ -4489,7 +4453,6 @@ class NativeTrackerReader:
         }
         if scope and scope.linked:
             inline_specs.update({
-                "blocks": ("depends-on", True, "hard-serial", False),
                 "implements": ("implements", False, None, False),
             })
         seen_symmetric: set[tuple[str, str, str]] = set()
@@ -4520,7 +4483,7 @@ class NativeTrackerReader:
                     )
                     if key in explicit_keys:
                         continue
-                    if (scope and scope.linked) or relationship_type == "in-collection":
+                    if (scope and scope.linked) or relationship_type == "in-collection" or field in {"blocks", "dependsOn", "blockers"}:
                         # The host may store both inline ends of the same relationship.
                         explicit_keys.add(key)
                     if relationship_type == "related":

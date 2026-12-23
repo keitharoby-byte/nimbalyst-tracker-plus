@@ -797,7 +797,7 @@ class QueryTraverseTests(unittest.TestCase):
             connection.commit()
         for selector in ({}, {"selector": {"launchTags": ["large-release"]}}, {"launch": "RELEASE-A"}):
             with self.subTest(selector=selector):
-                snapshot = self.reader.timeline_snapshot({"workspacePath": self.workspace, "maxItems": 700, **selector})
+                snapshot = self.reader.timeline_snapshot({"workspacePath": self.workspace, "maxItems": 800, **selector})
                 self.assertFalse(snapshot["page"]["queryTruncated"])
                 self.assertFalse(snapshot["page"]["responseTruncated"])
                 self.assertEqual(sum(row["id"].startswith("large-") for row in snapshot["items"]), 525)
@@ -932,6 +932,24 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertEqual(nodes["report-bug"]["scheduleHealth"], "on-track")
         blocked = self.reader.query_items({**params, "where": {"field": "status", "op": "eq", "value": "blocked"}})["nodes"]
         self.assertEqual([(item["id"], item["status"], item["workflow"]) for item in blocked], [("report-unplaced", "blocked", "in-progress")])
+
+    def test_workspace_timeline_keeps_custom_types_and_native_blocker_links(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            self._insert(connection, "unlinked-idea", "IDEA-1", "idea", {"status": "open"})
+            self._insert(connection, "screen-gap", "GAP-1", "surface-gap", {"status": "open", "blocks": ["member-1"]})
+            self._insert(connection, "founder", "FOUNDER-1", "founder-item", {"status": "decided"})
+            self._link(connection, "founder-dependency", "REL-FN", "member-1", "founder", "depends-on")
+            self._insert(connection, "blocked-work", "TASK-69", "task", {"status": "open", "dependsOn": ["screen-gap"]})
+            connection.commit()
+        result = self.reader.timeline_snapshot({"workspacePath": self.workspace})
+        items = {item["id"]: item for item in result["items"]}
+        self.assertEqual(items["unlinked-idea"]["primaryType"], "idea")
+        self.assertTrue(items["founder"]["isComplete"])
+        self.assertCountEqual(
+            [(edge["sourceId"], edge["targetId"]) for edge in result["relationships"]
+             if edge["relationshipType"] == "depends-on" and edge["targetId"] in {"screen-gap", "founder"}],
+            [("member-1", "screen-gap"), ("member-1", "founder"), ("blocked-work", "screen-gap")],
+        )
 
     def test_launch_snapshot_surfaces_nested_lane_timeline_items_as_boundary(self) -> None:
         # Regression for issue #23: registered timeline-item walk steps that are
