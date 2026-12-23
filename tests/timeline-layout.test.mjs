@@ -80,6 +80,20 @@ test('release placement does not introduce a cycle from conflicting containment'
   assert.equal(containedRows(tree.items, tree.parents).length, 2);
 });
 
+test('a feature branch retains nested milestones and leaves boundary work outside the release', () => {
+  const items = [item('a', 'release'), item('b', 'release'), item('feature', 'feature'),
+    item('milestone', 'milestone'), item('work'), { ...item('boundary'), boundary: true }];
+  const edges = [edge('feature', 'in-collection', 'a'), edge('milestone', 'in-collection', 'feature'),
+    edge('work', 'in-collection', 'milestone'), edge('boundary', 'in-collection', 'b'),
+    edge('boundary', 'contributes-to', 'feature')];
+  const tree = releaseTimelineTree(items.filter(({ id }) => id !== 'b'), items, edges, true, true);
+  const rows = containedRows(tree.items, tree.parents);
+  const displayed = rows.map(({ item, depth }) => [tree.aliases.get(item.id)?.id ?? item.id, depth]);
+  assert.deepEqual(displayed, [['a', 0], ['feature', 1], ['milestone', 2], ['work', 3], ['boundary', 0]]);
+  const featureOnly = releaseTimelineTree(items.filter(({ id }) => id !== 'b'), items, edges, false, true);
+  assert.equal(featureOnly.parents.has('boundary'), false);
+});
+
 test('explicit containment nests work in milestones, releases, and launches', () => {
   const items = [item('loose'), item('task'), item('member'), item('owned'), item('release', 'release'), item('milestone', 'milestone'), item('launch', 'launch')];
   const parents = containmentParentIds(items, [

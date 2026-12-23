@@ -61,6 +61,17 @@ test('a release filter keeps a shared feature without pulling in another release
   assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['a'] }).memberIds].sort(), ['a-task', 'feature']);
 });
 
+test('work linked to multiple features in one undated release still belongs to that release', () => {
+  const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [['release', 'release'], ['first', 'feature'], ['second', 'feature'], ['work', 'task']]
+      .map(([id, primaryType]) => ({ id, primaryType, title: id })),
+    relationships: [['first', 'release', 'in-collection'], ['second', 'release', 'in-collection'],
+      ['work', 'first', 'contributes-to'], ['work', 'second', 'contributes-to']]
+      .map(([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active' })),
+  } }));
+  assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['first', 'second', 'work']);
+});
+
 test('completion and schedule filters compose and pull request references stay safe', () => {
   const document = parseTimelineDocument(JSON.stringify({
     version: 2,

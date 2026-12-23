@@ -26,12 +26,18 @@ export interface ContainedRow {
 export function timelineReleaseMembership(items: TimelineItem[], relationships: TimelineRelationship[]) {
   const types = new Map(items.filter((item) => !item.archived).map((item) => [item.id, item.primaryType]));
   const parents = new Map<string, Set<string>>();
+  const contributingFeatures = new Map<string, Set<string>>();
   for (const edge of relationships) {
     if (edge.state !== 'active') continue;
     const inverse = edge.relationshipType === 'has-item';
     const [child, parent] = inverse ? [edge.targetId, edge.sourceId] : [edge.sourceId, edge.targetId];
     const parentType = types.get(parent);
     if (!parentType || !types.has(child) || child === parent) continue;
+    if (edge.relationshipType === 'contributes-to' && parentType === 'feature' && ['task', 'bug'].includes(types.get(child)!)) {
+      const candidates = contributingFeatures.get(child) ?? new Set<string>();
+      candidates.add(parent);
+      contributingFeatures.set(child, candidates);
+    }
     if (!inverse && edge.relationshipType !== 'in-collection' && edge.relationshipType !== 'part-of-launch'
       && !(edge.relationshipType === 'contributes-to' && edge.primaryContribution && ['release', 'milestone'].includes(parentType))) continue;
     const candidates = parents.get(child) ?? new Set<string>();
@@ -61,7 +67,10 @@ export function timelineReleaseMembership(items: TimelineItem[], relationships: 
     const own = releases(item.id);
     const feature = features.get(item.id);
     const inherited = item.inheritedTarget?.releaseId;
-    work.set(item.id, own.length ? own : inherited && types.get(inherited) === 'release' ? [inherited] : feature ? releases(feature) : []);
+    if (own.length) work.set(item.id, own);
+    else if (inherited && types.get(inherited) === 'release') work.set(item.id, [inherited]);
+    else if (feature) work.set(item.id, releases(feature));
+    else work.set(item.id, [...new Set([...(contributingFeatures.get(item.id) ?? [])].flatMap(releases))]);
   }
   return { releases, work, features };
 }
@@ -72,6 +81,7 @@ export function releaseTimelineTree(
 ) {
   const parents = containmentParentIds(all, relationships, { containerSummaries, featureSummaries });
   const aliases = new Map<string, TimelineItem>();
+  for (const item of visible) if (item.boundary) parents.delete(item.id);
   if (!containerSummaries) return { items: visible, parents, aliases };
   const originalParents = new Map(parents);
   const placement = timelineReleaseMembership(all, relationships);
@@ -89,9 +99,10 @@ export function releaseTimelineTree(
     else parents.set(child, parent);
   };
   const addBranch = (featureId: string, releaseId: string) => {
-    if (!featureSummaries || byId.get(releaseId)?.primaryType !== 'release') return undefined;
+    const release = byId.get(releaseId);
+    if (!featureSummaries || release?.primaryType !== 'release' || release.boundary) return undefined;
     const feature = byId.get(featureId);
-    if (!feature) return undefined;
+    if (!feature || feature.boundary) return undefined;
     const keys = branches.get(featureId) ?? new Map<string, string>();
     branches.set(featureId, keys);
     const existing = keys.get(releaseId);
@@ -112,11 +123,13 @@ export function releaseTimelineTree(
   }
   const usesOriginal = new Set<string>();
   for (const item of visible) {
+    if (item.boundary) continue;
     const releases = placement.work.get(item.id);
     if (!releases) continue;
     const originalParent = originalParents.get(item.id);
     const originalFeature = originalParent !== undefined && types.get(originalParent) === 'feature' ? originalParent : undefined;
     const feature = featureSummaries ? placement.features.get(item.id) ?? originalFeature : originalFeature;
+    const visibleFeature = feature && byId.get(feature);
     if (releases.length > 1) {
       parents.delete(item.id);
       continue;
@@ -125,16 +138,28 @@ export function releaseTimelineTree(
     if (release) {
       const branch = feature && addBranch(feature, release);
       if (branch) place(item.id, branch);
-      else if (feature && byId.has(feature) && (!byId.has(release) || (!featureSummaries && isWithin(feature, release, originalParents)))) {
+      else if (feature && visibleFeature && !visibleFeature.boundary
+        && (!byId.has(release) || (!featureSummaries && isWithin(feature, release, originalParents)))) {
         usesOriginal.add(feature);
         place(item.id, feature);
       } else {
         place(item.id, parentWithinRelease(item.id, release));
       }
-    } else if (feature && byId.has(feature)) {
+    } else if (feature && visibleFeature && !visibleFeature.boundary) {
       usesOriginal.add(feature);
       place(item.id, feature);
     }
+  }
+  // Move remaining native children with the feature branch when their release
+  // is known. Keep the original feature for work without a unique branch.
+  for (const item of visible) {
+    const parent = parents.get(item.id);
+    const keys = parent === undefined ? undefined : branches.get(parent);
+    if (!keys || parent === undefined) continue;
+    const releases = placement.work.get(item.id) ?? placement.releases(item.id);
+    const branch = releases.length === 1 ? keys.get(releases[0]!) : undefined;
+    if (branch) place(item.id, branch);
+    else usesOriginal.add(parent);
   }
   const items = visible.flatMap((item) => {
     const keys = branches.get(item.id);
