@@ -11,7 +11,7 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -89,14 +89,14 @@ class NativeTrackerReader:
         self._registry, self._registry_override_active, self._registry_override_error, self._registry_hash = effective_registry(Path.cwd())
         self._bundle_diagnostics = bundled_diagnostics()
 
-    def _load_registry(self, workspace_path: str) -> None:
+    def _load_registry(self, workspace_path: str, read_connection: sqlite3.Connection | None = None) -> None:
         (
             self._registry,
             self._registry_override_active,
             self._registry_override_error,
             self._registry_hash,
         ) = effective_registry(workspace_path)
-        with self._connect() as connection:
+        with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
             self._status_categories = self._read_status_categories(connection, workspace_path)
 
     @staticmethod
@@ -175,21 +175,23 @@ class NativeTrackerReader:
     def _timeline_snapshot_with_audit(self, params: Mapping[str, Any], as_of: str | None = None) -> dict[str, Any]:
         parsed = self._validated_timeline_params(params)
         self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
-        self._load_registry(parsed["workspacePath"])
-        try:
-            _, findings, audit_items = self._workspace_rollup_findings(
-                parsed["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
-                self._custom_fields_max_depth,
-            )
-        except ReaderError as error:
-            if error.code != "SOURCE_LIMIT_EXCEEDED":
-                raise
-            findings = [self._finding("rollup-audit-unavailable", "warning", str(error))]
-            audit_items = []
-        parsed["inheritedTargets"] = {
-            item["id"]: item["inheritedTarget"] for item in audit_items if item.get("inheritedTarget")
-        }
-        result = self._project_timeline_snapshot(parsed)
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            self._load_registry(parsed["workspacePath"], connection)
+            try:
+                _, findings, audit_items = self._workspace_rollup_findings(
+                    parsed["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
+                    self._custom_fields_max_depth, connection,
+                )
+            except ReaderError as error:
+                if error.code != "SOURCE_LIMIT_EXCEEDED":
+                    raise
+                findings = [self._finding("rollup-audit-unavailable", "warning", str(error))]
+                audit_items = []
+            parsed["inheritedTargets"] = {
+                item["id"]: item["inheritedTarget"] for item in audit_items if item.get("inheritedTarget")
+            }
+            result = self._project_timeline_snapshot(parsed, connection)
         if parsed.get("launch") or parsed.get("selector"):
             projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
             findings = [finding for finding in findings if not finding["itemIds"] or projected_ids.intersection(finding["itemIds"])]
@@ -203,64 +205,63 @@ class NativeTrackerReader:
             }
         return self._fit_timeline_result(result)
 
-    def _project_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
+    def _project_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         if parsed.get("selector"):
-            return self._tag_seeded_timeline_snapshot(parsed)
+            return self._tag_seeded_timeline_snapshot(parsed, connection)
         if parsed.get("launch"):
-            return self._launch_timeline_snapshot(parsed)
+            return self._launch_timeline_snapshot(parsed, connection)
         link_rows: list[tuple[sqlite3.Row, dict[str, Any]]] = []
         try:
-            with self._connect() as connection:
-                fingerprint = self._validate_schema(connection)
-                schema_discovery = self._schema_discovery(
-                    parsed["workspacePath"], connection
-                )
-                relationship_count = connection.execute(
-                    """SELECT COUNT(*) FROM tracker_items WHERE workspace = ?
-                       AND deleted_at IS NULL AND archived = 0 AND type = 'timeline-link'""",
-                    (parsed["workspacePath"],),
-                ).fetchone()[0]
-                raw_link_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND archived = 0
-                      AND type = 'timeline-link'
-                    ORDER BY updated DESC, id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS),
-                ).fetchall()
+            fingerprint = self._validate_schema(connection)
+            schema_discovery = self._schema_discovery(
+                parsed["workspacePath"], connection
+            )
+            relationship_count = connection.execute(
+                """SELECT COUNT(*) FROM tracker_items WHERE workspace = ?
+                   AND deleted_at IS NULL AND archived = 0 AND type = 'timeline-link'""",
+                (parsed["workspacePath"],),
+            ).fetchone()[0]
+            raw_link_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND archived = 0
+                  AND type = 'timeline-link'
+                ORDER BY updated DESC, id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS),
+            ).fetchall()
 
-                link_query_truncated = relationship_count > len(raw_link_rows)
-                for row in raw_link_rows:
-                    data = self._parse_data(row)
-                    link_rows.append((row, self._flatten_custom_fields(data)))
+            link_query_truncated = relationship_count > len(raw_link_rows)
+            for row in raw_link_rows:
+                data = self._parse_data(row)
+                link_rows.append((row, self._flatten_custom_fields(data)))
 
-                endpoint_ids = {
-                    target["itemId"]
-                    for _, fields in link_rows
-                    for field in ("sourceItem", "targetItem")
-                    for target in self._relationship_targets(fields.get(field))
-                }
-                # Include every live tracker type. Archived rows may only be present as
-                # evidence when a selected native relationship explicitly names them.
-                endpoint_json = json.dumps(sorted(endpoint_ids))
-                rows = connection.execute(
-                    """
-                    WITH endpoints AS (SELECT value FROM json_each(?))
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ? AND deleted_at IS NULL AND type <> 'timeline-link'
-                      AND (archived = 0 OR id IN endpoints OR issue_key IN endpoints)
-                    ORDER BY CASE WHEN id IN endpoints OR issue_key IN endpoints
-                                  OR type IN ('milestone', 'release', 'timeline-item') THEN 0 ELSE 1 END,
-                             updated DESC, id ASC LIMIT ?
-                    """,
-                    (endpoint_json, parsed["workspacePath"], parsed["maxItems"] + 1),
-                ).fetchall()
+            endpoint_ids = {
+                target["itemId"]
+                for _, fields in link_rows
+                for field in ("sourceItem", "targetItem")
+                for target in self._relationship_targets(fields.get(field))
+            }
+            # Include every live tracker type. Archived rows may only be present as
+            # evidence when a selected native relationship explicitly names them.
+            endpoint_json = json.dumps(sorted(endpoint_ids))
+            rows = connection.execute(
+                """
+                WITH endpoints AS (SELECT value FROM json_each(?))
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ? AND deleted_at IS NULL AND type <> 'timeline-link'
+                  AND (archived = 0 OR id IN endpoints OR issue_key IN endpoints)
+                ORDER BY CASE WHEN id IN endpoints OR issue_key IN endpoints
+                              OR type IN ('milestone', 'release', 'timeline-item') THEN 0 ELSE 1 END,
+                         updated DESC, id ASC LIMIT ?
+                """,
+                (endpoint_json, parsed["workspacePath"], parsed["maxItems"] + 1),
+            ).fetchall()
         except ReaderError:
             raise
         except sqlite3.OperationalError as error:
@@ -372,39 +373,38 @@ class NativeTrackerReader:
         }
         return self._fit_timeline_result(result)
 
-    def _tag_seeded_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
+    def _tag_seeded_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         """Build a complete tag-seeded projection with one-hop boundary closure."""
         selector = parsed["selector"]
         launch_tags = list(selector["launchTags"])
         started = time.perf_counter()
         try:
-            with self._connect() as connection:
-                fingerprint = self._validate_schema(connection)
-                schema_discovery = self._schema_discovery(parsed["workspacePath"], connection)
-                item_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND type <> 'timeline-link'
-                    ORDER BY id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_ITEMS + 1),
-                ).fetchall()
-                link_db_rows = connection.execute(
-                    """
-                    SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
-                    FROM tracker_items
-                    WHERE workspace = ?
-                      AND deleted_at IS NULL
-                      AND type = 'timeline-link'
-                    ORDER BY id ASC
-                    LIMIT ?
-                    """,
-                    (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS + 1),
-                ).fetchall()
+            fingerprint = self._validate_schema(connection)
+            schema_discovery = self._schema_discovery(parsed["workspacePath"], connection)
+            item_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND type <> 'timeline-link'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_ITEMS + 1),
+            ).fetchall()
+            link_db_rows = connection.execute(
+                """
+                SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
+                FROM tracker_items
+                WHERE workspace = ?
+                  AND deleted_at IS NULL
+                  AND type = 'timeline-link'
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (parsed["workspacePath"], MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS + 1),
+            ).fetchall()
         except ReaderError:
             raise
         except sqlite3.OperationalError as error:
@@ -651,7 +651,7 @@ class NativeTrackerReader:
         }
         return self._fit_timeline_result(result)
 
-    def _launch_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
+    def _launch_timeline_snapshot(self, parsed: Mapping[str, Any], connection: sqlite3.Connection) -> dict[str, Any]:
         # Membership pulls direct part-of-launch members of the root launch at
         # depth one. Expand keeps part-of-launch as well so that members which
         # are themselves launch containers (e.g. lanes) surface their own
@@ -667,7 +667,7 @@ class NativeTrackerReader:
             "expand": {"relationshipTypes": relationship_types, "direction": "both", "maxDepth": 1, "edgeWhere": {"status": ["active"]}, "externalEndpointBehavior": "boundary"},
             "limits": {"maxNodes": parsed["maxItems"], "maxEdges": MAX_TIMELINE_SELECTOR_SOURCE_RELATIONSHIPS},
             "failOn": {"truncation": False, "validation": False},
-        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)), timeline_projection=True)
+        }, scope=WorkspaceScope(parsed["workspacePath"], (parsed["workspacePath"],)), timeline_projection=True, read_connection=connection)
         nodes = list(graph["nodes"])
         boundary_nodes = list(graph["boundaryNodes"])
         root_ids = set(graph["query"].get("resolvedRoots", []))
@@ -1081,6 +1081,7 @@ class NativeTrackerReader:
         self, params: Mapping[str, Any], *, scope: WorkspaceScope | None = None,
         selected_root_ids: frozenset[str] = frozenset(),
         timeline_projection: bool = False,
+        read_connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         """Traverse normalized relationships from one or more bounded roots."""
         started = time.perf_counter()
@@ -1092,7 +1093,7 @@ class NativeTrackerReader:
         if not isinstance(workspace_path, str) or not Path(workspace_path).is_absolute():
             raise ReaderError("WORKSPACE_UNAVAILABLE", "Traversal requires an open local workspace.")
         scope = scope or tracker_scope(workspace_path, incoming=True)
-        self._load_registry(workspace_path)
+        self._load_registry(workspace_path, read_connection)
         self._custom_fields_max_depth = self._validated_custom_fields_depth(params)
         expanded: dict[str, Any] = dict(params)
         query_echo: dict[str, Any] = {}
@@ -1198,7 +1199,7 @@ class NativeTrackerReader:
                 "Traversal cursor requires paginate=true and an opaque non-empty cursor.",
             )
         try:
-            with self._connect() as connection:
+            with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
                 fingerprint = self._validate_schema(connection)
                 schema_discovery = self._schema_discovery(
                     workspace_path, connection
@@ -3204,10 +3205,13 @@ class NativeTrackerReader:
             "nextCursor": f"{revision}:{offset + len(page)}" if offset + len(page) < total else None,
         }
 
-    def _workspace_rollup_findings(self, workspace: str, as_of: str, max_depth: int):
+    def _workspace_rollup_findings(
+        self, workspace: str, as_of: str, max_depth: int, read_connection: sqlite3.Connection | None = None,
+    ):
         self._custom_fields_max_depth = max_depth
-        with self._connect() as connection:
-            connection.execute("BEGIN")
+        with (nullcontext(read_connection) if read_connection is not None else self._connect()) as connection:
+            if not connection.in_transaction:
+                connection.execute("BEGIN")
             self._validate_schema(connection)
             rows = connection.execute(
                 """SELECT id, issue_key, type, data, content, archived, type_tags, created, updated
@@ -4017,7 +4021,7 @@ class NativeTrackerReader:
         return int(average + 0.5)
 
     def _milestone_achieved(self, milestone: Mapping[str, Any]) -> bool:
-        return self._is_complete(milestone) and milestone.get("statusCategory") != "cancelled" and str(milestone.get("workflow", "")).lower() not in {"cancelled", "retired"}
+        return self._is_complete(milestone) and milestone.get("statusCategory") != "cancelled" and str(milestone.get("workflow", "")).lower() not in {"canceled", "cancelled", "retired"}
 
     @staticmethod
     def _is_reportable_milestone(item: Mapping[str, Any]) -> bool:
@@ -4978,7 +4982,9 @@ class NativeTrackerReader:
                     incident[item_id] += 1
 
         for edge in active_edges:
-            if edge["relationshipType"] == "depends-on" and edge.get("hardness") == "hard-serial":
+            # Native tracker fields cannot store per-edge controls.
+            if (edge["relationshipType"] == "depends-on" and edge.get("hardness") == "hard-serial"
+                and edge.get("sourceKind") != "native-inline-field"):
                 missing = []
                 if not edge.get("ownerLabel"):
                     missing.append("owner")

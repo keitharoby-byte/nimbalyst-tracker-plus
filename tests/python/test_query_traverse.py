@@ -939,6 +939,29 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertIn("Recorded no-release exceptions (1)", report["markdown"])
         self.assertIn("Timing is undecided.", report["markdown"])
 
+    def test_inherited_target_and_release_use_the_same_read_snapshot(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            self._insert(connection, "release", None, "release", {"targetDate": "2099-03-15"})
+            self._insert(connection, "task", None, "task", {"collection": "release"})
+            connection.commit()
+        original = self.reader._workspace_rollup_findings
+
+        def move_release_after_audit(*args):
+            result = original(*args)
+            with closing(sqlite3.connect(self.db_path)) as connection:
+                connection.execute("UPDATE tracker_items SET data = ? WHERE id = 'release'", (json.dumps({"targetDate": "2099-03-25"}),))
+                connection.commit()
+            return result
+
+        params = {"workspacePath": self.workspace}
+        with patch.object(self.reader, "_workspace_rollup_findings", side_effect=move_release_after_audit):
+            prior = {row["id"]: row for row in self.reader.timeline_snapshot(params)["items"]}
+        current = {row["id"]: row for row in self.reader.timeline_snapshot(params)["items"]}
+        self.assertEqual(prior["release"]["dueDate"], "2099-03-15")
+        self.assertEqual(prior["task"]["inheritedTarget"]["date"], "2099-03-15")
+        self.assertEqual(current["task"]["inheritedTarget"]["date"], "2099-03-25")
+
     def test_milestone_rooted_snapshot_preserves_member_implementation_edge(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             self._insert(connection, "milestone-root", "MS-ROOT", "milestone", {
@@ -1035,6 +1058,11 @@ class QueryTraverseTests(unittest.TestCase):
         items = {item["id"]: item for item in result["items"]}
         self.assertEqual(items["unlinked-idea"]["primaryType"], "idea")
         self.assertTrue(items["founder"]["isComplete"])
+        native_dependency_ids = {edge["id"] for edge in result["relationships"]
+                                 if edge["relationshipType"] == "depends-on" and edge.get("sourceKind") == "native-inline-field"}
+        self.assertEqual(len(native_dependency_ids), 2)
+        controls_findings = [finding for finding in result["validation"] if finding["code"] == "hard-serial-controls-missing"]
+        self.assertTrue(all(native_dependency_ids.isdisjoint(finding["relationshipIds"]) for finding in controls_findings))
         self.assertCountEqual(
             [(edge["sourceId"], edge["targetId"]) for edge in result["relationships"]
              if edge["relationshipType"] == "depends-on" and edge["targetId"] in {"screen-gap", "founder"}],

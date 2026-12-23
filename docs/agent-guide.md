@@ -947,7 +947,7 @@ validation** action uses the same audit and refreshes on desktop tracker changes
 
 The workspace can set `rollupPolicy` in `.nimbalyst/tracker-plus.registry.json`.
 All three keys are optional. `directWorkMilestones` defaults to an empty list
-and accepts exact milestone IDs, issue keys, or unique titles. It exempts tasks
+and accepts exact milestone IDs, issue keys, or unique titles. It exempts work
 placed directly in those milestones from the release-count check when they
 have no release. The feature-link and other checks still apply.
 Validation names ambiguous entries and invalid settings. Valid settings in the

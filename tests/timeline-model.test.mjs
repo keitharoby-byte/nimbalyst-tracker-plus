@@ -110,12 +110,16 @@ test('inherited targets extend the drawn range while preserving the stored dates
   const document = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: { items: [
     { id: 'inherited', primaryType: 'task', title: 'Inherited date', inheritedTarget },
     { id: 'explicit', primaryType: 'task', title: 'Own date', inheritedTarget, startDate: '2099-03-14' },
+    { id: 'closed', primaryType: 'task', title: 'Closed', statusCategory: 'done', inheritedTarget },
+    { id: 'canceled', primaryType: 'milestone', title: 'Canceled', status: 'canceled' },
   ] } }));
-  const [inherited, explicit] = document.snapshot.items;
+  const [inherited, explicit, closed] = document.snapshot.items;
   assert.deepEqual(inherited.inheritedTarget, inheritedTarget);
   assert.equal(inherited.dueDate, null);
   assert.equal(explicit.inheritedTarget, undefined);
+  assert.equal(closed.inheritedTarget, undefined);
   assert.equal(deriveTimelineRange([inherited]).end, Date.parse('2099-03-29') / 86_400_000);
+  assert.notEqual(milestoneSummaries(document.snapshot)[0].scheduleHealth, 'achieved');
 });
 
 test('launch filter keeps explicit members and marks one-hop context as boundary', () => {

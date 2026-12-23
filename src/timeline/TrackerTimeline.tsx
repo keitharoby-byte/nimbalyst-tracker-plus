@@ -84,6 +84,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
   const applyDocument = useCallback((value: TimelineDocument) => {
     documentRef.current = value;
     setDocument(value);
+    setSelectedLinks(null);
     setSelectedId((current) => current && value.snapshot.items.some((item) => item.id === current) ? current : null);
   }, []);
 

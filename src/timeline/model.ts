@@ -18,7 +18,7 @@ import type {
 } from './types';
 
 const DAY_MS = 86_400_000;
-const CANCELLED_WORKFLOWS = new Set(['cancelled', 'retired']);
+const CANCELLED_WORKFLOWS = new Set(['canceled', 'cancelled', 'retired']);
 // Keep in step with terminalStatuses in reader/registry.json.
 const COMPLETE_WORKFLOWS = new Set([
   'done', 'completed', 'achieved', 'closed', 'shipped', 'implemented', 'released', ...CANCELLED_WORKFLOWS,
@@ -582,16 +582,11 @@ export function milestoneSummaries(snapshot: TimelineSnapshot, now = new Date())
 
 function parseItem(raw: unknown): TimelineItem | null {
   if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.title !== 'string' || typeof raw.primaryType !== 'string') return null;
-  const inherited = isRecord(raw.inheritedTarget) ? raw.inheritedTarget : null;
-  const inheritedTarget = !raw.startDate && !raw.dueDate && !raw.forecastDate && !raw.isComplete && !raw.archived
-    && inherited && typeof inherited.date === 'string' && dayNumber(inherited.date) !== null
-    && typeof inherited.releaseId === 'string' && typeof inherited.releaseTitle === 'string'
-    ? { date: inherited.date, releaseId: inherited.releaseId, releaseTitle: inherited.releaseTitle } : undefined;
   const workflow = stringValue(raw.workflow) ?? stringValue(raw.status);
   const legacyStatus = String(raw.status ?? '').toLowerCase();
   const legacyBlocked = legacyStatus === 'blocked';
   const legacyAtRisk = legacyStatus === 'at-risk';
-  return {
+  const item: TimelineItem = {
     id: raw.id,
     issueKey: stringValue(raw.issueKey),
     primaryType: raw.primaryType,
@@ -608,7 +603,6 @@ function parseItem(raw: unknown): TimelineItem | null {
     startDate: stringValue(raw.startDate),
     dueDate: stringValue(raw.dueDate),
     forecastDate: stringValue(raw.forecastDate),
-    ...(inheritedTarget ? { inheritedTarget } : {}),
     progress: clampPercent(finiteNumber(raw.progress)),
     scheduleHealth: enumValue(raw.scheduleHealth, SCHEDULE_HEALTH) ?? (legacyAtRisk ? 'at-risk' : 'on-track'),
     scheduleHealthReasons: stringArray(raw.scheduleHealthReasons),
@@ -638,6 +632,13 @@ function parseItem(raw: unknown): TimelineItem | null {
     deliveryAttribution: parseDeliveryAttribution(raw.deliveryAttribution),
     updated: stringValue(raw.updated),
   };
+  const inherited = isRecord(raw.inheritedTarget) ? raw.inheritedTarget : null;
+  if (!item.startDate && !item.dueDate && !item.forecastDate && !item.archived && !isComplete(item)
+    && inherited && typeof inherited.date === 'string' && dayNumber(inherited.date) !== null
+    && typeof inherited.releaseId === 'string' && typeof inherited.releaseTitle === 'string') {
+    item.inheritedTarget = { date: inherited.date, releaseId: inherited.releaseId, releaseTitle: inherited.releaseTitle };
+  }
+  return item;
 }
 
 function parseDeliveryAttribution(raw: unknown): TimelineItem['deliveryAttribution'] | undefined {
