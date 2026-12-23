@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 LOCKED_OVERRIDE_KEYS = {"relationshipTypes", "scopeRoles", "executableTypes", "caps", "version"}
 OVERRIDABLE_KEYS = {
     "terminalStatuses", "roles", "dispatchPolicy", "dispatchEvidence",
-    "dispatchPosture",
+    "dispatchPosture", "rollupPolicy",
 }
 BUNDLE_MANIFEST = "bundle-manifest.json"
 BUNDLE_FORMAT_VERSION = 1
@@ -457,6 +457,18 @@ def _validate_override(value: Any, relationship_types: set[str]) -> None:
         allow_partial=True,
     ):
         raise ValueError("override dispatchEvidence is invalid")
+    if "rollupPolicy" in value:
+        policy = value["rollupPolicy"]
+        if not isinstance(policy, dict) or set(policy) - {"releaseWorkTag", "noReleaseReasonField", "directWorkMilestones"}:
+            raise ValueError("override rollupPolicy is invalid")
+        tag = policy.get("releaseWorkTag", "release-work")
+        field = policy.get("noReleaseReasonField", "noReleaseReason")
+        milestones = policy.get("directWorkMilestones", [])
+        if (not isinstance(tag, str) or not 1 <= len(tag.strip()) <= 100
+            or not isinstance(field, str) or not FIELD_NAME.fullmatch(field)
+            or not _string_list(milestones, nonempty=False) or len(milestones) > 100
+            or any(len(entry.strip()) > 500 for entry in milestones)):
+            raise ValueError("override rollupPolicy is invalid")
 
 
 def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool, str | None, str]:
@@ -481,6 +493,8 @@ def effective_registry(workspace_path: str | Path) -> tuple[dict[str, Any], bool
                 candidate["dispatchPosture"] = copy.deepcopy(override["dispatchPosture"])
             if "dispatchEvidence" in override:
                 candidate["dispatchEvidence"].update(copy.deepcopy(override["dispatchEvidence"]))
+            if "rollupPolicy" in override:
+                candidate["rollupPolicy"] = copy.deepcopy(override["rollupPolicy"])
             _validate_registry(candidate)
             effective = candidate
             override_active = True

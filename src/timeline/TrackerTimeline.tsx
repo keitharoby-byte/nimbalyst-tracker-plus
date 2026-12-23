@@ -710,7 +710,8 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
           const isCriticalPath = criticalIds.has(item.id);
           const isSummary = row.childCount > 0;
           const isSummaryChild = row.depth > 0;
-          const start = dayNumber(item.startDate) ?? dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? range.start;
+          const inherited = item.inheritedTarget;
+          const start = dayNumber(item.startDate) ?? dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(inherited?.date) ?? range.start;
           const targetEnd = dayNumber(item.dueDate) ?? start;
           const forecastEnd = dayNumber(item.forecastDate);
           const end = Math.max(targetEnd, forecastEnd ?? targetEnd);
@@ -753,7 +754,9 @@ function TimelineView({ items, allItems, relationships, containmentParents, cont
                     <span><i style={{ width: `${item.progress ?? 0}%` }} /></span>
                   </div>
                 )}
-                {entry && (item.primaryType === 'milestone' ? hasTimelineDates(item) && (
+                {inherited && <span className="nt-inherited-target" style={{ left: left + pxPerDay / 2 }}
+                  title={`${inherited.date} inherited from ${inherited.releaseTitle}`}><i aria-hidden="true" />Inherited</span>}
+                {entry && !inherited && (item.primaryType === 'milestone' ? hasTimelineDates(item) && (
                   <div className={`nt-milestone-marker health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: entry.markerLeft }} title={`${item.title} · ${item.dueDate ?? item.forecastDate ?? item.startDate}`} />
                 ) : !isSummary && (
                   <div className={`nt-gantt-bar health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left, width }} title={`${item.title}: ${item.startDate ?? '…'} → ${item.dueDate ?? '…'}; forecast ${item.forecastDate ?? 'unset'}`}>
@@ -802,7 +805,7 @@ function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: nu
   // Contained rows follow their container, so a reverse pass sees them first.
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const { item, childCount, lastIndex } = rows[index]!;
-    const days = [item.startDate, item.dueDate, item.forecastDate].map(dayNumber).filter((day): day is number => day !== null);
+    const days = [item.startDate, item.dueDate, item.forecastDate, item.inheritedTarget?.date].map(dayNumber).filter((day): day is number => day !== null);
     const isMilestone = item.primaryType === 'milestone';
     const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
     const center = (markerDay - rangeStart + 0.5) * pxPerDay;
@@ -971,14 +974,21 @@ function RollupValidationDrawer({ audit, busy, error, available, refresh, loadMo
       {error && <p className="nt-danger" role="status">{error}</p>}
       {audit && (
         <>
-          <p role="status">{audit.checkedWorkItems} open work items checked · {audit.asOf} UTC. {audit.errorCount} errors, {audit.warningCount} warnings.</p>
+          <p role="status">{audit.checkedWorkItems} open work items checked · {audit.asOf} UTC. {audit.errorCount} errors, {audit.warningCount} warnings, {audit.exceptionCount ?? 0} recorded exceptions.</p>
           {!audit.findings.length && <p>No roll-up findings.</p>}
-          {audit.findings.map((finding, index) => (
+          {audit.findings.filter((finding) => finding.code !== 'rollup-no-release-exception').map((finding, index) => (
             <div key={`${finding.code}-${index}`} className={`nt-finding severity-${finding.severity}`}>
               <span>{finding.severity}</span><strong>{finding.code}</strong><p>{finding.message}</p>
               {finding.references.map((reference) => <AuditTrackerReference key={reference.id} reference={reference} />)}
             </div>
           ))}
+          {audit.findings.some((finding) => finding.code === 'rollup-no-release-exception') && <section aria-label="Recorded exceptions">
+            <h3>Recorded exceptions</h3>
+            {audit.findings.filter((finding) => finding.code === 'rollup-no-release-exception').map((finding) => <div key={finding.itemIds[0]} className="nt-finding severity-info">
+              <p>{finding.message}</p>
+              {finding.references.map((reference) => <AuditTrackerReference key={reference.id} reference={reference} />)}
+            </div>)}
+          </section>}
           {audit.nextCursor && <button type="button" className="nt-audit-action" disabled={busy} onClick={loadMore}>Load more findings</button>}
         </>
       )}
@@ -1059,7 +1069,7 @@ function ItemDetails({ item, relationships, items, contextDependencies, hiddenLi
         <div><dt>Progress</dt><dd>{item.progress == null ? 'Not set' : `${Math.round(item.progress)}%`}</dd></div>
         <div><dt>Owner</dt><dd>{item.ownerLabel || 'Unassigned'}</dd></div>
         <div><dt>Start</dt><dd>{item.startDate || 'Not set'}</dd></div>
-        <div><dt>Target</dt><dd>{item.dueDate || 'Not set'}</dd></div>
+        <div><dt>Target</dt><dd>{item.dueDate || (item.inheritedTarget ? `${item.inheritedTarget.date} · inherited from ${item.inheritedTarget.releaseTitle}` : 'Not set')}</dd></div>
         <div><dt>Forecast</dt><dd>{item.forecastDate || 'Not set'}</dd></div>
         <div><dt>Schedule slack</dt><dd>{item.scheduleSlackDays == null ? 'Unknown' : `${item.scheduleSlackDays}d`}</dd></div>
         <div><dt>Impact × likelihood</dt><dd>{item.impact ?? '–'} × {item.likelihood ?? '–'} = {item.riskScore ?? '–'}</dd></div>

@@ -173,34 +173,37 @@ class NativeTrackerReader:
         return self._timeline_snapshot_with_audit(params)
 
     def _timeline_snapshot_with_audit(self, params: Mapping[str, Any], as_of: str | None = None) -> dict[str, Any]:
-        result = self._project_timeline_snapshot(params)
+        parsed = self._validated_timeline_params(params)
+        self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
+        self._load_registry(parsed["workspacePath"])
         try:
-            _, findings, _ = self._workspace_rollup_findings(
-                params["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
+            _, findings, audit_items = self._workspace_rollup_findings(
+                parsed["workspacePath"], as_of or datetime.now(timezone.utc).date().isoformat(),
                 self._custom_fields_max_depth,
             )
         except ReaderError as error:
             if error.code != "SOURCE_LIMIT_EXCEEDED":
                 raise
-            result["validation"].append(self._finding("rollup-audit-unavailable", "warning", str(error), [], []))
-        else:
-            if params.get("launch") or params.get("selector"):
-                projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
-                findings = [finding for finding in findings if projected_ids.intersection(finding["itemIds"])]
-            result["validation"].extend(findings)
-            if "validationCounts" in result["source"]:
-                validation = result["validation"]
-                result["source"]["validationCounts"] = {
-                    "total": len(validation),
-                    **{severity: sum(finding["severity"] == severity for finding in validation)
-                       for severity in ("error", "warning", "info")},
-                }
+            findings = [self._finding("rollup-audit-unavailable", "warning", str(error))]
+            audit_items = []
+        parsed["inheritedTargets"] = {
+            item["id"]: item["inheritedTarget"] for item in audit_items if item.get("inheritedTarget")
+        }
+        result = self._project_timeline_snapshot(parsed)
+        if parsed.get("launch") or parsed.get("selector"):
+            projected_ids = {item["id"] for item in result["items"] if not item.get("boundary")}
+            findings = [finding for finding in findings if not finding["itemIds"] or projected_ids.intersection(finding["itemIds"])]
+        result["validation"].extend(findings)
+        if "validationCounts" in result["source"]:
+            validation = result["validation"]
+            result["source"]["validationCounts"] = {
+                "total": len(validation),
+                **{severity: sum(finding["severity"] == severity for finding in validation)
+                   for severity in ("error", "warning", "info")},
+            }
         return self._fit_timeline_result(result)
 
-    def _project_timeline_snapshot(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        parsed = self._validated_timeline_params(params)
-        self._custom_fields_max_depth = parsed["maxCustomFieldsDepth"]
-        self._load_registry(parsed["workspacePath"])
+    def _project_timeline_snapshot(self, parsed: Mapping[str, Any]) -> dict[str, Any]:
         if parsed.get("selector"):
             return self._tag_seeded_timeline_snapshot(parsed)
         if parsed.get("launch"):
@@ -294,6 +297,7 @@ class NativeTrackerReader:
                 fields.get("sourceRevision"), 200
             )
             item = self._timeline_item(row, fields)
+            self._add_inherited_target(item, parsed["inheritedTargets"])
             if not parsed["includeUnscheduled"] and not self._is_scheduled(item):
                 continue
             if not self._in_timeline_range(item, parsed.get("fromMs"), parsed.get("toMs")):
@@ -337,6 +341,7 @@ class NativeTrackerReader:
             if not item.get("startDate")
             and not item.get("dueDate")
             and not item.get("forecastDate")
+            and not item.get("inheritedTarget")
         ]
         source["activeUnscheduledItems"] = sum(
             self._is_active_executable(item) for item in undated_items
@@ -425,6 +430,7 @@ class NativeTrackerReader:
             fields = self._flatten_custom_fields(self._parse_data(row))
             item = self._timeline_item(row, fields)
             item["archived"] = bool(row["archived"])
+            self._add_inherited_target(item, parsed["inheritedTargets"])
             all_items.append(item)
             raw_fields_by_id[item["id"]] = fields
             row_by_id[item["id"]] = row
@@ -672,6 +678,8 @@ class NativeTrackerReader:
             item["boundary"] = True
             item["launchMember"] = False
         items = nodes + boundary_nodes
+        for item in items:
+            self._add_inherited_target(item, parsed["inheritedTargets"])
         edges = list(graph["edges"])
         self._apply_derived_milestone_progress(items, edges)
         self._apply_launch_rollups(items, edges)
@@ -3174,6 +3182,8 @@ class NativeTrackerReader:
             offset = int(position)
         total = len(findings)
         errors = sum(row["severity"] == "error" for row in findings)
+        warnings = sum(row["severity"] == "warning" for row in findings)
+        exceptions = sum(row["code"] == "rollup-no-release-exception" for row in findings)
         page = []
         page_bytes = 0
         for row in findings[offset:offset + limit]:
@@ -3187,8 +3197,9 @@ class NativeTrackerReader:
                 break
             page.append(entry)
         return {
-            "asOf": as_of, "checkedWorkItems": work_count, "state": "fail" if errors else "warn" if total else "pass",
-            "errorCount": errors, "warningCount": total - errors, "findings": page, "revision": revision,
+            "asOf": as_of, "checkedWorkItems": work_count, "state": "fail" if errors else "warn" if warnings else "pass",
+            "errorCount": errors, "warningCount": warnings, "exceptionCount": exceptions,
+            "findings": page, "revision": revision,
             "nextCursor": f"{revision}:{offset + len(page)}" if offset + len(page) < total else None,
         }
 
@@ -3227,8 +3238,6 @@ class NativeTrackerReader:
                 links.append((row, fields))
             else:
                 item = self._timeline_item(row, fields)
-                if item["primaryType"] == "release":
-                    item["dueDate"] = self._date_string(fields.get("targetDate")) or self._date_string(fields.get("dueDate"))
                 items.append(item)
                 fields_by_id[row["id"]] = fields
         # The older writer stored single collection IDs directly on the item.
@@ -3238,7 +3247,7 @@ class NativeTrackerReader:
                 if isinstance(parent, str):
                     placements.append((item_id, parent))
         edges, _ = self._normalized_relationships(items, fields_by_id, links)
-        work_count, findings = audit_rollups(items, edges, fields_by_id, placements, as_of)
+        work_count, findings = audit_rollups(items, edges, fields_by_id, placements, as_of, self._registry.get("rollupPolicy", {}))
         return work_count, findings, items
 
     def milestone_report(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -4082,7 +4091,7 @@ class NativeTrackerReader:
             fields.get("targetDate") if primary_type in {"milestone", "release"} else fields.get("dueDate")
         )
         if due_date is None:
-            due_date = self._date_string(fields.get("deadline") or fields.get("targetDate"))
+            due_date = self._date_string(fields.get("dueDate")) or self._date_string(fields.get("deadline")) or self._date_string(fields.get("targetDate"))
         progress_raw = fields.get("progress")
         progress = None
         if not isinstance(progress_raw, bool) and isinstance(progress_raw, (int, float)):
@@ -5090,10 +5099,18 @@ class NativeTrackerReader:
         return max(minimum, min(maximum, float(value)))
 
     @staticmethod
+    def _add_inherited_target(item: dict[str, Any], inherited_targets: Mapping[str, Any]) -> None:
+        if not any(item.get(field) for field in ("archived", "isComplete", "startDate", "dueDate", "forecastDate")):
+            target = inherited_targets.get(item["id"])
+            if target:
+                item["inheritedTarget"] = target
+
+    @staticmethod
     def _is_scheduled(item: Mapping[str, Any]) -> bool:
         return bool(
             item.get("startDate")
             or item.get("dueDate")
+            or item.get("inheritedTarget")
             or item.get("primaryType") == "milestone"
             or "timeline-item" in item.get("typeTags", [])
         )
@@ -5119,7 +5136,10 @@ class NativeTrackerReader:
         start = self._optional_date_ms(item.get("startDate"), "startDate")
         end = self._optional_date_ms(item.get("dueDate"), "dueDate")
         if start is None and end is None:
-            return True
+            date = self._optional_date_ms((item.get("inheritedTarget") or {}).get("date"), "inheritedTarget")
+            if date is None:
+                return True
+            start = end = date
         effective_start = start if start is not None else end
         effective_end = end if end is not None else start
         if effective_start is None or effective_end is None:
