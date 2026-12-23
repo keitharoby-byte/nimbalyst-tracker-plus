@@ -41,7 +41,7 @@ try:
     )
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
-    from .rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups
+    from .rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, audit_rollups
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
     from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     )
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
-    from rollup_audit import NO_RELEASE_EXCEPTION, audit_rollups  # type: ignore[no-redef]
+    from rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, audit_rollups  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
@@ -5512,7 +5512,9 @@ class NativeTrackerReader:
 
     @staticmethod
     def _validation_block(findings: list[dict[str, Any]]) -> dict[str, Any]:
-        state = "fail" if any(item.get("severity") == "error" for item in findings) else "warn" if findings else "pass"
+        state = "fail" if any(item.get("severity") == "error" for item in findings) else (
+            "warn" if any(item.get("code") not in {NO_RELEASE_EXCEPTION, TBD_RELEASE} for item in findings) else "pass"
+        )
         return {
             "state": state,
             "findings": findings,

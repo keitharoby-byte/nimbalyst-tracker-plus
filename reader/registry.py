@@ -465,7 +465,7 @@ def _read_rollup_policy(raw: Any) -> tuple[dict[str, Any], list[str]]:
     policy = {}
     errors = []
     for key, value in raw.items():
-        if key == "releaseWorkTag" and isinstance(value, str) and 1 <= len(value.strip()) <= 100:
+        if key in {"releaseWorkTag", "tbdReleaseTag"} and isinstance(value, str) and 1 <= len(value.strip()) <= 100:
             policy[key] = value.strip()
         elif key == "noReleaseReasonField" and isinstance(value, str) and FIELD_NAME.fullmatch(value):
             policy[key] = value

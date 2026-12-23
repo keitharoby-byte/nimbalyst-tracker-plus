@@ -962,6 +962,30 @@ class QueryTraverseTests(unittest.TestCase):
         self.assertEqual(prior["task"]["inheritedTarget"]["date"], "2099-03-15")
         self.assertEqual(current["task"]["inheritedTarget"]["date"], "2099-03-25")
 
+    def test_tbd_release_is_reported_once_without_suppressing_other_checks(self) -> None:
+        self._write_registry_override({"rollupPolicy": {"tbdReleaseTag": "unscheduled-version"}})
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            self._insert(connection, "tbd", None, "release", {"tags": ["unscheduled-version"], "product": "example"})
+            self._insert(connection, "undated", None, "release", {"product": "example"})
+            self._insert(connection, "feature", None, "feature", {"product": "example"})
+            self._insert(connection, "first", None, "task", {"collection": "tbd", "product": "example"})
+            self._insert(connection, "second", None, "bug", {"collection": "tbd", "product": "example"})
+            self._insert(connection, "third", None, "task", {"collection": "undated", "product": "example"})
+            self._link(connection, "first-feature", None, "first", "feature", "contributes-to")
+            self._link(connection, "third-feature", None, "third", "feature", "contributes-to")
+            connection.commit()
+        result = self.reader.validate_rollups({"workspacePath": self.workspace})
+        findings = result["findings"]
+        self.assertEqual(result["errorCount"], 2)
+        self.assertEqual(result["warningCount"], 0)
+        self.assertCountEqual([(row["code"], row["itemIds"][0]) for row in findings], [
+            ("rollup-feature-missing", "second"), ("rollup-release-undated", "third"), ("rollup-release-tbd", "tbd"),
+        ])
+        info = next(row for row in findings if row["code"] == "rollup-release-tbd")
+        self.assertEqual(info["severity"], "info")
+        self.assertIn("2 open work items", info["message"])
+
     def test_milestone_rooted_snapshot_preserves_member_implementation_edge(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             self._insert(connection, "milestone-root", "MS-ROOT", "milestone", {

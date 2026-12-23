@@ -4,6 +4,7 @@ from collections import defaultdict
 
 WORK_TYPES = {"task", "bug", "surface-gap", "gap"}
 NO_RELEASE_EXCEPTION = "rollup-no-release-exception"
+TBD_RELEASE = "rollup-release-tbd"
 
 def product_keys(fields):
     def normalize(value):
@@ -75,6 +76,9 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         else:
             allowed_milestones.update(matches)
     release_work_tag = policy.get("releaseWorkTag", "release-work").strip().casefold()
+    tbd_release_tag = policy.get("tbdReleaseTag", "release-tbd").casefold()
+    tbd_releases = {item["id"] for item in items if item["primaryType"] == "release"
+                    and any(tag.strip().casefold() == tbd_release_tag for tag in item.get("tags", []))}
     no_release_field = policy.get("noReleaseReasonField", "noReleaseReason")
     products = {item["id"]: product_keys(fields_by_id[item["id"]]) for item in items}
     work_count = 0
@@ -110,7 +114,8 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
             release_members[release_id].append(work_id)
             target = release.get("dueDate")
             if not target:
-                finding("rollup-release-undated", f"Release {label(release_id)} has no target date.", [work_id, release_id])
+                if release_id not in tbd_releases:
+                    finding("rollup-release-undated", f"Release {label(release_id)} has no target date.", [work_id, release_id])
             elif target < as_of:
                 finding("rollup-release-overdue", f"Open work is past the {target} target for {label(release_id)}.", [work_id, release_id])
             if target and work.get("dueDate"):
@@ -126,6 +131,9 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         if by_id[release_id]["isComplete"]:
             for work_id in sorted(members):
                 finding("rollup-closed-release-open-work", f"Closed release {label(release_id)} still contains open work.", [work_id, release_id])
+    for release_id in sorted(tbd_releases):
+        count = len(release_members[release_id])
+        finding(TBD_RELEASE, f"Release {label(release_id)} is to be determined and contains {count} open work item{'s' if count != 1 else ''}.", [release_id], "info")
     severity_order = {"error": 0, "warning": 1, "info": 2}
     findings.sort(key=lambda row: (severity_order[row["severity"]], row["code"], row["itemIds"]))
     return work_count, findings

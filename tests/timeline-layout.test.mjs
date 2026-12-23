@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { arrowHead, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, roundedPath, timelineSummaryRows, visibleContainedRows } from '../src/timeline/layout.ts';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, releaseTimelineTree, roundedPath, timelineSummaryRows, visibleContainedRows } from '../src/timeline/layout.ts';
 
 const item = (id, primaryType = 'task') => ({ id, primaryType, title: id });
 const edge = (sourceId, relationshipType, targetId, extra = {}) => ({
@@ -15,6 +15,47 @@ function assertOrthogonal(points) {
     assert.ok((a.x === b.x) !== (a.y === b.y), `segment ${index} is not horizontal or vertical: ${JSON.stringify(points)}`);
   }
 }
+
+test('each release gets its share of a repeated feature and hiding features preserves placement', () => {
+  const items = [item('a', 'release'), item('b', 'release'), item('shared', 'feature'), item('single', 'feature'),
+    item('a-work'), item('b-work', 'bug'), item('inherited'), item('ambiguous'), item('unplaced'), item('fallback')];
+  const edges = [
+    edge('shared', 'in-collection', 'a'), edge('shared', 'in-collection', 'b'), edge('single', 'in-collection', 'b'),
+    edge('a-work', 'in-collection', 'a'), edge('a-work', 'contributes-to', 'shared'),
+    edge('b', 'has-item', 'b-work'), edge('b-work', 'contributes-to', 'shared'),
+    edge('inherited', 'contributes-to', 'single'),
+    edge('ambiguous', 'in-collection', 'a'), edge('ambiguous', 'in-collection', 'b'), edge('ambiguous', 'contributes-to', 'shared'),
+    edge('fallback', 'in-collection', 'a'), edge('fallback', 'contributes-to', 'shared'), edge('fallback', 'contributes-to', 'single'),
+  ];
+  const build = (visible) => {
+    const { items: projected, parents, aliases } = releaseTimelineTree(visible, items, edges, true, true);
+    return containedRows(projected, parents).map((row) => {
+      const parent = parents.get(row.item.id);
+      return { id: aliases.get(row.item.id)?.id ?? row.item.id, depth: row.depth,
+        parent: aliases.get(parent)?.id ?? parent, release: aliases.has(row.item.id) ? parent : undefined };
+    });
+  };
+  const shown = build(items);
+  assert.deepEqual(shown.filter((row) => row.id === 'shared').map((row) => row.release), ['a', 'b']);
+  for (const id of ['a-work', 'b-work', 'inherited']) assert.equal(shown.find((row) => row.id === id).depth, 2);
+  assert.equal(shown.find((row) => row.id === 'ambiguous').depth, 0);
+  assert.equal(shown.find((row) => row.id === 'unplaced').depth, 0);
+  assert.equal(shown.find((row) => row.id === 'fallback').parent, 'a');
+  assert.equal(shown.filter((row) => row.id === 'a-work').length, 1);
+  const hidden = build(items.filter((row) => row.primaryType !== 'feature'));
+  assert.deepEqual(hidden.filter((row) => ['a-work', 'b-work', 'inherited'].includes(row.id))
+    .map(({ id, parent, depth }) => [id, parent, depth]), [['a-work', 'a', 1], ['b-work', 'b', 1], ['inherited', 'b', 1]]);
+});
+
+test('top-level natural and date sorting keep containers before loose rows', () => {
+  const items = [{ ...item('Version 0.10'), dueDate: '2030-04-01' },
+    { ...item('Version 0.9'), dueDate: '2030-04-03' }, item('child'),
+    item('Unscheduled'), { ...item('Early loose work'), dueDate: '2030-01-01' }];
+  const parents = new Map([['child', 'Version 0.9']]);
+  assert.deepEqual(containedRows(items, parents, 'date').map(({ item }) => item.id),
+    ['Version 0.9', 'child', 'Early loose work', 'Version 0.10', 'Unscheduled']);
+  assert.deepEqual(containedRows(items.slice(0, 2), new Map(), 'name').map(({ item }) => item.id), ['Version 0.9', 'Version 0.10']);
+});
 
 test('explicit containment nests work in milestones, releases, and launches', () => {
   const items = [item('loose'), item('task'), item('member'), item('owned'), item('release', 'release'), item('milestone', 'milestone'), item('launch', 'launch')];

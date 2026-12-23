@@ -1,4 +1,4 @@
-import type { DependencyMode, TimelineItem, TimelineRelationship } from './types';
+import type { DependencyMode, TimelineItem, TimelineRelationship, TimelineSort } from './types';
 
 export interface Point { x: number; y: number }
 
@@ -10,6 +10,8 @@ export function clampTimelineLabelWidth(width: number): number {
 
 export interface ContainedRow {
   item: TimelineItem;
+  /** View identity for repeated feature rows. Tracker identity remains item.id. */
+  key?: string;
   /** Zero for a row that nothing contains. */
   depth: number;
   childCount: number;
@@ -19,6 +21,112 @@ export interface ContainedRow {
   nestedLevels: number;
   /** For each ancestor level, whether the tree line continues below this row. */
   rails: boolean[];
+}
+
+export function timelineReleaseMembership(items: TimelineItem[], relationships: TimelineRelationship[]) {
+  const types = new Map(items.filter((item) => !item.archived).map((item) => [item.id, item.primaryType]));
+  const parents = new Map<string, Set<string>>();
+  for (const edge of relationships) {
+    if (edge.state !== 'active') continue;
+    const inverse = edge.relationshipType === 'has-item';
+    const [child, parent] = inverse ? [edge.targetId, edge.sourceId] : [edge.sourceId, edge.targetId];
+    const parentType = types.get(parent);
+    if (!parentType || !types.has(child) || child === parent) continue;
+    if (!inverse && edge.relationshipType !== 'in-collection' && edge.relationshipType !== 'part-of-launch'
+      && !(edge.relationshipType === 'contributes-to' && edge.primaryContribution && ['release', 'milestone'].includes(parentType))) continue;
+    const candidates = parents.get(child) ?? new Set<string>();
+    candidates.add(parent);
+    parents.set(child, candidates);
+  }
+  const direct = (id: string) => [...(parents.get(id) ?? [])].filter((parent) => types.get(parent) === 'release');
+  const releases = (id: string): string[] => {
+    const directReleases = direct(id);
+    if (directReleases.length) return directReleases;
+    const seen = new Set([id]);
+    const found = new Set<string>();
+    const pending = [...(parents.get(id) ?? [])];
+    while (pending.length) {
+      const parent = pending.pop()!;
+      if (seen.has(parent)) continue;
+      seen.add(parent);
+      if (types.get(parent) === 'release') found.add(parent);
+      else pending.push(...(parents.get(parent) ?? []));
+    }
+    return [...found];
+  };
+  const features = featureContributionParentIds(items.filter((item) => !item.archived), relationships);
+  const work = new Map<string, string[]>();
+  for (const item of items) {
+    if (['release', 'milestone', 'launch', 'feature'].includes(item.primaryType) || item.archived) continue;
+    const own = releases(item.id);
+    const feature = features.get(item.id);
+    const inherited = item.inheritedTarget?.releaseId;
+    work.set(item.id, own.length ? own : inherited && types.get(inherited) === 'release' ? [inherited] : feature ? releases(feature) : []);
+  }
+  return { releases, work, features };
+}
+
+export function releaseTimelineTree(
+  visible: TimelineItem[], all: TimelineItem[], relationships: TimelineRelationship[],
+  containerSummaries: boolean, featureSummaries: boolean,
+) {
+  const parents = containmentParentIds(all, relationships, { containerSummaries, featureSummaries });
+  const aliases = new Map<string, TimelineItem>();
+  if (!containerSummaries) return { items: visible, parents, aliases };
+  const placement = timelineReleaseMembership(all, relationships);
+  const byId = new Map(visible.map((item) => [item.id, item]));
+  const usedKeys = new Set(all.map((item) => item.id));
+  const branches = new Map<string, Map<string, string>>();
+  const addBranch = (featureId: string, releaseId: string) => {
+    if (!featureSummaries || byId.get(releaseId)?.primaryType !== 'release') return undefined;
+    const feature = byId.get(featureId);
+    if (!feature) return undefined;
+    const keys = branches.get(featureId) ?? new Map<string, string>();
+    branches.set(featureId, keys);
+    const existing = keys.get(releaseId);
+    if (existing) return existing;
+    let key = JSON.stringify([featureId, releaseId]);
+    while (usedKeys.has(key)) key += ':';
+    usedKeys.add(key);
+    keys.set(releaseId, key);
+    aliases.set(key, feature);
+    parents.set(key, releaseId);
+    return key;
+  };
+  // A feature can have a view branch for each explicit release and each
+  // release represented by its visible work. Only the feature is repeated.
+  for (const item of visible) {
+    if (item.primaryType !== 'feature') continue;
+    for (const release of placement.releases(item.id)) addBranch(item.id, release);
+  }
+  const usesOriginal = new Set<string>();
+  for (const item of visible) {
+    const releases = placement.work.get(item.id);
+    if (!releases) continue;
+    const feature = placement.features.get(item.id);
+    if (releases.length > 1) {
+      parents.delete(item.id);
+      continue;
+    }
+    const release = releases[0];
+    if (release && byId.has(release)) {
+      parents.set(item.id, (feature && addBranch(feature, release)) || release);
+    } else if (featureSummaries && feature && byId.has(feature)) {
+      usesOriginal.add(feature);
+      parents.set(item.id, feature);
+    } else if (release) {
+      parents.set(item.id, release);
+    }
+  }
+  const items = visible.flatMap((item) => {
+    const keys = branches.get(item.id);
+    if (!keys) return [item];
+    const copies = [...keys.values()].map((id) => ({ ...item, id }));
+    if (!usesOriginal.has(item.id)) return copies;
+    parents.delete(item.id);
+    return [item, ...copies];
+  });
+  return { items, parents, aliases };
 }
 
 /**
@@ -109,7 +217,9 @@ function isWithin(id: string, ancestorId: string, parents: Map<string, string>):
  * Orders the visible items as a containment tree. An item whose container is
  * filtered out moves up to its nearest visible ancestor.
  */
-export function containedRows(visible: TimelineItem[], parents: Map<string, string>): ContainedRow[] {
+const naturalTitleOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+export function containedRows(visible: TimelineItem[], parents: Map<string, string>, sort?: TimelineSort): ContainedRow[] {
   const visibleIds = new Set(visible.map((item) => item.id));
   const children = new Map<string, TimelineItem[]>();
   const roots: TimelineItem[] = [];
@@ -132,6 +242,14 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
     return row;
   };
   // Containers first, so loose items do not separate the groups.
+  if (sort) roots.sort((a, b) => {
+    if (sort === 'date') {
+      const first = a.dueDate ?? a.inheritedTarget?.date ?? null;
+      const second = b.dueDate ?? b.inheritedTarget?.date ?? null;
+      if (first !== second) return first == null ? 1 : second == null ? -1 : first.localeCompare(second);
+    }
+    return naturalTitleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id);
+  });
   for (const item of roots) if (children.has(item.id)) append(item, 0, []);
   for (const item of roots) if (!children.has(item.id)) append(item, 0, []);
   return rows;
@@ -142,7 +260,7 @@ export function hasTimelineDates(item: TimelineItem): boolean {
 }
 
 /** Keep undated tasks and bugs with their visible roll-up so they can be collapsed with it. */
-export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>, required: ReadonlySet<string> = new Set()): ContainedRow[] {
+export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>, required: ReadonlySet<string> = new Set(), sort?: TimelineSort): ContainedRow[] {
   const visibleIds = new Set(items.map((item) => item.id));
   const shown = new Set<string>();
   for (const item of items) {
@@ -159,7 +277,7 @@ export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, 
       parent = parents.get(parent);
     }
   }
-  return containedRows(items.filter((item) => shown.has(item.id)), parents);
+  return containedRows(items.filter((item) => shown.has(item.id)), parents, sort);
 }
 
 /** Maps rendered rows to the full tree used to calculate roll-up dates. */
@@ -169,7 +287,7 @@ export function visibleContainedRows(rows: ContainedRow[], collapsedIds: Readonl
   let hiddenThrough = -1;
   rows.forEach((row, sourceIndex) => {
     if (sourceIndex > hiddenThrough) {
-      const collapsed = row.childCount > 0 && collapsedIds.has(row.item.id);
+      const collapsed = row.childCount > 0 && collapsedIds.has(row.key ?? row.item.id);
       visible.push({ row, sourceIndex, collapsed });
       if (collapsed) hiddenThrough = row.lastIndex;
     }
