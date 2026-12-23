@@ -57,6 +57,29 @@ test('top-level natural and date sorting keep containers before loose rows', () 
   assert.deepEqual(containedRows(items.slice(0, 2), new Map(), 'name').map(({ item }) => item.id), ['Version 0.9', 'Version 0.10']);
 });
 
+test('release layout preserves milestones and native feature collections', () => {
+  const all = [item('release', 'release'), item('milestone', 'milestone'), item('feature', 'feature'),
+    item('milestone-work'), item('feature-work'), item('inverse-work', 'bug')];
+  const edges = [edge('milestone', 'in-collection', 'release'), edge('feature', 'in-collection', 'milestone'),
+    edge('milestone-work', 'in-collection', 'milestone'), edge('feature-work', 'in-collection', 'feature'),
+    edge('feature', 'has-item', 'inverse-work')];
+  const rows = (visible, featureSummaries) => {
+    const tree = releaseTimelineTree(visible, all, edges, true, featureSummaries);
+    return containedRows(tree.items, tree.parents).map((row) => [tree.aliases.get(row.item.id)?.id ?? row.item.id, row.depth]);
+  };
+  const expected = [['release', 0], ['milestone', 1], ['feature', 2], ['feature-work', 3], ['inverse-work', 3], ['milestone-work', 2]];
+  assert.deepEqual(rows(all, true), expected);
+  assert.deepEqual(rows(all, false), expected);
+  assert.deepEqual(rows(all.slice(1), true), expected.slice(1).map(([id, depth]) => [id, depth - 1]));
+});
+
+test('release placement does not introduce a cycle from conflicting containment', () => {
+  const items = [item('release', 'release'), item('task')];
+  const edges = [edge('release', 'in-collection', 'task'), edge('task', 'in-collection', 'release')];
+  const tree = releaseTimelineTree(items, items, edges, true, true);
+  assert.equal(containedRows(tree.items, tree.parents).length, 2);
+});
+
 test('explicit containment nests work in milestones, releases, and launches', () => {
   const items = [item('loose'), item('task'), item('member'), item('owned'), item('release', 'release'), item('milestone', 'milestone'), item('launch', 'launch')];
   const parents = containmentParentIds(items, [

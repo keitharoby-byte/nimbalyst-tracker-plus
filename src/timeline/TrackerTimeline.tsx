@@ -590,6 +590,7 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
     });
   }, [items, allItems, relationships, containerSummaries, featureSummaries, sort, summaryRows]);
   const visibleRows = useMemo(() => visibleContainedRows(rows, collapsedIds), [rows, collapsedIds]);
+  const branchedFeatureIds = useMemo(() => new Set(rows.filter((row) => row.key).map((row) => row.item.id)), [rows]);
   const rowRelationships = useMemo(() => timelineRowRelationships(allItems, relationships,
     new Set(visibleRows.map(({ row }) => row.item.id))), [allItems, relationships, visibleRows]);
   const rowItems = useMemo(() => rows.map((row) => row.item), [rows]);
@@ -737,7 +738,7 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
         {visibleRows.map(({ row, collapsed }, index) => {
           const { item } = row;
           const context = contextDependencies.get(item.id);
-          const contributors = row.key ? row.childCount || undefined : contributorCounts.get(item.id);
+          const contributors = branchedFeatureIds.has(item.id) ? row.childCount || undefined : contributorCounts.get(item.id);
           const hiddenLinks = rowRelationships.links.get(item.id);
           const blockers = rowRelationships.markers.get(item.id);
           const entry = geometry[index];

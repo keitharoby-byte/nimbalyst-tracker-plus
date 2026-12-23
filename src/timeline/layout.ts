@@ -73,10 +73,21 @@ export function releaseTimelineTree(
   const parents = containmentParentIds(all, relationships, { containerSummaries, featureSummaries });
   const aliases = new Map<string, TimelineItem>();
   if (!containerSummaries) return { items: visible, parents, aliases };
+  const originalParents = new Map(parents);
   const placement = timelineReleaseMembership(all, relationships);
   const byId = new Map(visible.map((item) => [item.id, item]));
+  const types = new Map(all.map((item) => [item.id, item.primaryType]));
   const usedKeys = new Set(all.map((item) => item.id));
   const branches = new Map<string, Map<string, string>>();
+  const parentWithinRelease = (itemId: string, releaseId: string) => {
+    const parent = originalParents.get(itemId);
+    return parent !== undefined && types.get(parent) !== 'feature' && isWithin(parent, releaseId, originalParents)
+      ? parent : releaseId;
+  };
+  const place = (child: string, parent: string) => {
+    if (isWithin(parent, child, parents)) parents.delete(child);
+    else parents.set(child, parent);
+  };
   const addBranch = (featureId: string, releaseId: string) => {
     if (!featureSummaries || byId.get(releaseId)?.primaryType !== 'release') return undefined;
     const feature = byId.get(featureId);
@@ -90,7 +101,7 @@ export function releaseTimelineTree(
     usedKeys.add(key);
     keys.set(releaseId, key);
     aliases.set(key, feature);
-    parents.set(key, releaseId);
+    place(key, parentWithinRelease(featureId, releaseId));
     return key;
   };
   // A feature can have a view branch for each explicit release and each
@@ -103,19 +114,26 @@ export function releaseTimelineTree(
   for (const item of visible) {
     const releases = placement.work.get(item.id);
     if (!releases) continue;
-    const feature = placement.features.get(item.id);
+    const originalParent = originalParents.get(item.id);
+    const originalFeature = originalParent !== undefined && types.get(originalParent) === 'feature' ? originalParent : undefined;
+    const feature = featureSummaries ? placement.features.get(item.id) ?? originalFeature : originalFeature;
     if (releases.length > 1) {
       parents.delete(item.id);
       continue;
     }
     const release = releases[0];
-    if (release && byId.has(release)) {
-      parents.set(item.id, (feature && addBranch(feature, release)) || release);
-    } else if (featureSummaries && feature && byId.has(feature)) {
+    if (release) {
+      const branch = feature && addBranch(feature, release);
+      if (branch) place(item.id, branch);
+      else if (feature && byId.has(feature) && (!byId.has(release) || (!featureSummaries && isWithin(feature, release, originalParents)))) {
+        usesOriginal.add(feature);
+        place(item.id, feature);
+      } else {
+        place(item.id, parentWithinRelease(item.id, release));
+      }
+    } else if (feature && byId.has(feature)) {
       usesOriginal.add(feature);
-      parents.set(item.id, feature);
-    } else if (release) {
-      parents.set(item.id, release);
+      place(item.id, feature);
     }
   }
   const items = visible.flatMap((item) => {
