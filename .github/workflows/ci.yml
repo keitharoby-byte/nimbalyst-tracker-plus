@@ -1,17 +1,20 @@
-name: CI
+name: Release artifact
 
 on:
   push:
-  pull_request:
+    branches: [release/package-0.19.7]
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  package:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: bab1e9b60da75935253f3167bbc4841c5b130b67
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -19,7 +22,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      - name: Confirm source revision
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'bab1e9b60da75935253f3167bbc4841c5b130b67') { exit 1 }
       - run: npm ci
       - run: npm test
       - run: npm run build
       - run: npm run verify:package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracker-plus-0.19.7-bab1e9b
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            manifest.json
+            package.json
+            README.md
+            LICENSE
+            dist/
