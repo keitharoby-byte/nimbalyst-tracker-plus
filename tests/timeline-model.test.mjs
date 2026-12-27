@@ -72,6 +72,23 @@ test('work linked to multiple features in one undated release still belongs to t
   assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['first', 'second', 'work']);
 });
 
+test('release sorting persists and places missing dates after dated releases', () => {
+  const { snapshot, view } = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    view: { releaseSort: 'finish' },
+    snapshot: { items: [
+      { id: 'alpha', title: 'Alpha', primaryType: 'release' },
+      { id: 'bravo', title: 'Bravo', primaryType: 'release', startDate: '2030-02-01', dueDate: '2030-03-01' },
+      { id: 'charlie', title: 'Charlie', primaryType: 'release', startDate: '2030-01-01', dueDate: '2030-02-01', forecastDate: '2030-04-01' },
+    ] },
+  }));
+  assert.equal(view.releaseSort, 'finish');
+  const sorted = (sort) => releaseFilterOptions(snapshot.items, ['active'], sort).map(({ id }) => id);
+  assert.deepEqual(sorted('name'), ['alpha', 'bravo', 'charlie']);
+  assert.deepEqual(sorted('start'), ['charlie', 'bravo', 'alpha']);
+  assert.deepEqual(sorted(view.releaseSort), ['charlie', 'bravo', 'alpha']);
+});
+
 test('blocked-only filters execution independently of schedule health', () => {
   const document = parseTimelineDocument(JSON.stringify({
     version: 2,

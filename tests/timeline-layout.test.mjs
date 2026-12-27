@@ -57,6 +57,18 @@ test('top-level natural and date sorting keep containers before loose rows', () 
   assert.deepEqual(containedRows(items.slice(0, 2), new Map(), 'name').map(({ item }) => item.id), ['Version 0.9', 'Version 0.10']);
 });
 
+test('release-specific sorting moves roll-ups with their children', () => {
+  const items = [
+    { ...item('Alpha', 'release'), startDate: '2030-02-01', dueDate: '2030-04-01' }, item('alpha-work'),
+    item('loose'), { ...item('Bravo', 'release'), startDate: '2030-01-01', dueDate: '2030-03-01' }, item('bravo-work'),
+  ];
+  const parents = new Map([['alpha-work', 'Alpha'], ['bravo-work', 'Bravo']]);
+  const sorted = (releaseSort) => containedRows(items, parents, undefined, releaseSort).map(({ item }) => item.id);
+  assert.deepEqual(sorted('name'), ['Alpha', 'alpha-work', 'Bravo', 'bravo-work', 'loose']);
+  assert.deepEqual(sorted('start'), ['Bravo', 'bravo-work', 'Alpha', 'alpha-work', 'loose']);
+  assert.deepEqual(sorted('finish'), ['Alpha', 'alpha-work', 'Bravo', 'bravo-work', 'loose']);
+});
+
 test('release layout preserves milestones and native feature collections', () => {
   const all = [item('release', 'release'), item('milestone', 'milestone'), item('feature', 'feature'),
     item('milestone-work'), item('feature-work'), item('inverse-work', 'bug')];

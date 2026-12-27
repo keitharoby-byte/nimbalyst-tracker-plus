@@ -58,7 +58,7 @@
 .nt-view-settings .nt-filter-popover fieldset { grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .nt-view-settings .nt-filter-popover label { font-size: 11px; }
 .nt-view-settings .nt-date-scale { justify-content: space-between; }
-.nt-view-settings select { padding: 3px 5px; color: var(--nim-text); background: var(--nim-bg); border: 1px solid var(--nim-border); border-radius: 5px; font: inherit; }
+.nt-filter-popover select { padding: 3px 5px; color: var(--nim-text); background: var(--nim-bg); border: 1px solid var(--nim-border); border-radius: 5px; font: inherit; }
 
 .nt-metrics { min-height: 43px; gap: 7px; padding: 0 18px; border-bottom: 1px solid var(--nim-border); background: var(--nim-bg); }
 .nt-disclosure { color: var(--nim-text-muted); font-size: 11px; white-space: nowrap; }

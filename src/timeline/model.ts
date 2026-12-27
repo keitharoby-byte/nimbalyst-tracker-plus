@@ -1,10 +1,11 @@
-import { clampTimelineLabelWidth, featureContributionParentIds, timelineReleaseMembership } from './layout.ts';
+import { clampTimelineLabelWidth, compareReleases, featureContributionParentIds, timelineReleaseMembership } from './layout.ts';
 import type {
   CompletionState,
   CriticalPathSummary,
   DependencyMode,
   ExecutionConstraint,
   MilestoneSummary,
+  ReleaseSort,
   RelationshipHardness,
   RelationshipState,
   RelationshipType,
@@ -187,6 +188,7 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       summaryRows: view.summaryRows !== false,
       featureSummaryRows: view.featureSummaryRows !== false,
       ...(view.sort === 'name' || view.sort === 'date' ? { sort: view.sort } : {}),
+      ...(view.releaseSort === 'name' || view.releaseSort === 'start' || view.releaseSort === 'finish' ? { releaseSort: view.releaseSort } : {}),
       ...(typeof view.dependencyLines === 'boolean' ? { dependencyLines: view.dependencyLines } : {}),
       ...(typeof view.labelWidth === 'number' && Number.isFinite(view.labelWidth)
         ? { labelWidth: clampTimelineLabelWidth(view.labelWidth) } : {}),
@@ -272,9 +274,9 @@ export function timelineRowRelationships(items: TimelineItem[], relationships: T
   return { links, markers };
 }
 
-export function releaseFilterOptions(items: TimelineItem[], completionStates: readonly CompletionState[]): TimelineItem[] {
+export function releaseFilterOptions(items: TimelineItem[], completionStates: readonly CompletionState[], sort: ReleaseSort = 'name'): TimelineItem[] {
   return items.filter((item) => item.primaryType === 'release' && matchesCompletion(item, completionStates))
-    .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }) || a.id.localeCompare(b.id));
+    .sort((a, b) => compareReleases(a, b, sort));
 }
 
 export function timelineScopeSelection(

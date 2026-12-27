@@ -1,4 +1,4 @@
-import type { DependencyMode, TimelineItem, TimelineRelationship, TimelineSort } from './types';
+import type { DependencyMode, ReleaseSort, TimelineItem, TimelineRelationship, TimelineSort } from './types';
 
 export interface Point { x: number; y: number }
 
@@ -262,7 +262,20 @@ function isWithin(id: string, ancestorId: string, parents: Map<string, string>):
  */
 const naturalTitleOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-export function containedRows(visible: TimelineItem[], parents: Map<string, string>, sort?: TimelineSort): ContainedRow[] {
+export function compareReleases(a: TimelineItem, b: TimelineItem, sort: ReleaseSort): number {
+  if (sort !== 'name') {
+    const first = sort === 'start' ? a.startDate : a.forecastDate ?? a.dueDate;
+    const second = sort === 'start' ? b.startDate : b.forecastDate ?? b.dueDate;
+    if (!first && second) return 1;
+    if (first && !second) return -1;
+    if (first && second && first !== second) {
+      return sort === 'start' ? first.localeCompare(second) : second.localeCompare(first);
+    }
+  }
+  return naturalTitleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id);
+}
+
+export function containedRows(visible: TimelineItem[], parents: Map<string, string>, sort?: TimelineSort, releaseSort?: ReleaseSort): ContainedRow[] {
   const visibleIds = new Set(visible.map((item) => item.id));
   const children = new Map<string, TimelineItem[]>();
   const roots: TimelineItem[] = [];
@@ -273,8 +286,16 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
     else children.set(parent, [...(children.get(parent) ?? []), item]);
   }
   const rows: ContainedRow[] = [];
+  const orderReleases = (siblings: TimelineItem[]): TimelineItem[] => {
+    if (!releaseSort) return siblings;
+    const releases = siblings.filter((item) => item.primaryType === 'release');
+    if (releases.length < 2) return siblings;
+    releases.sort((a, b) => compareReleases(a, b, releaseSort));
+    let nextRelease = 0;
+    return siblings.map((item) => item.primaryType === 'release' ? releases[nextRelease++]! : item);
+  };
   const append = (item: TimelineItem, depth: number, rails: boolean[]): ContainedRow => {
-    const contained = children.get(item.id) ?? [];
+    const contained = orderReleases(children.get(item.id) ?? []);
     const row: ContainedRow = { item, depth, childCount: contained.length, lastIndex: rows.length, nestedLevels: 0, rails };
     rows.push(row);
     contained.forEach((child, index) => {
@@ -293,8 +314,8 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
     }
     return naturalTitleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id);
   });
-  for (const item of roots) if (children.has(item.id)) append(item, 0, []);
-  for (const item of roots) if (!children.has(item.id)) append(item, 0, []);
+  const groupedRoots = [...roots.filter((item) => children.has(item.id)), ...roots.filter((item) => !children.has(item.id))];
+  for (const item of orderReleases(groupedRoots)) append(item, 0, []);
   return rows;
 }
 
@@ -303,7 +324,7 @@ export function hasTimelineDates(item: TimelineItem): boolean {
 }
 
 /** Keep undated tasks and bugs with their visible roll-up so they can be collapsed with it. */
-export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>, required: ReadonlySet<string> = new Set(), sort?: TimelineSort): ContainedRow[] {
+export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, string>, required: ReadonlySet<string> = new Set(), sort?: TimelineSort, releaseSort?: ReleaseSort): ContainedRow[] {
   const visibleIds = new Set(items.map((item) => item.id));
   const shown = new Set<string>();
   for (const item of items) {
@@ -320,7 +341,7 @@ export function timelineSummaryRows(items: TimelineItem[], parents: Map<string, 
       parent = parents.get(parent);
     }
   }
-  return containedRows(items.filter((item) => shown.has(item.id)), parents, sort);
+  return containedRows(items.filter((item) => shown.has(item.id)), parents, sort, releaseSort);
 }
 
 /** Maps rendered rows to the full tree used to calculate roll-up dates. */
