@@ -63,8 +63,8 @@ const RELATIONSHIP_STATES = new Set<RelationshipState>([
 const DEPENDENCY_MODES = new Set<DependencyMode>(['finish-to-start', 'start-to-start', 'finish-to-finish', 'start-to-finish']);
 const HARDNESS_LEVELS = new Set<RelationshipHardness>(['hard-serial', 'shared-resource', 'soft-coordination']);
 
-export function defaultTimelineStateFilters(): Pick<TimelineDocument['filters'], 'completionStates' | 'scheduleHealth' | 'trackerTypes'> {
-  return { completionStates: ['active'], scheduleHealth: ['on-track', 'at-risk', 'late'], trackerTypes: ['release', 'milestone', 'feature', 'task', 'bug'] };
+export function defaultTimelineStateFilters(): Pick<TimelineDocument['filters'], 'completionStates' | 'scheduleHealth' | 'blockedOnly' | 'trackerTypes'> {
+  return { completionStates: ['active'], scheduleHealth: ['on-track', 'at-risk', 'late'], blockedOnly: false, trackerTypes: ['release', 'milestone', 'feature', 'task', 'bug'] };
 }
 
 export function blockerMarkerKind(item: TimelineItem): 'Founder item' | 'Screen gap' | undefined {
@@ -195,6 +195,7 @@ export function parseTimelineDocument(raw: string): TimelineDocument {
       includeUnscheduled: filters.includeUnscheduled !== false,
       completionStates: enumArray(filters.completionStates, COMPLETION_STATES, ['active']),
       scheduleHealth: enumArray(filters.scheduleHealth, SCHEDULE_HEALTH, ['on-track', 'at-risk', 'late']),
+      blockedOnly: filters.blockedOnly === true,
       trackerTypes: Array.isArray(filters.trackerTypes) ? [...new Set(stringArray(filters.trackerTypes))] : defaultTimelineStateFilters().trackerTypes,
       ...(typeof filters.from === 'string' ? { from: filters.from } : {}),
       ...(typeof filters.to === 'string' ? { to: filters.to } : {}),
@@ -240,7 +241,8 @@ function matchesCompletion(item: TimelineItem, states: readonly CompletionState[
 export function itemMatchesFilters(item: TimelineItem, filters: TimelineDocument['filters']): boolean {
   return !item.archived && !blockerMarkerKind(item) && filters.trackerTypes.includes(item.primaryType)
     && matchesCompletion(item, filters.completionStates)
-    && filters.scheduleHealth.includes(item.scheduleHealth);
+    && filters.scheduleHealth.includes(item.scheduleHealth)
+    && (!filters.blockedOnly || item.executionConstraint === 'blocked');
 }
 
 export type RowRelationship = { edge: TimelineRelationship; inverse: boolean };

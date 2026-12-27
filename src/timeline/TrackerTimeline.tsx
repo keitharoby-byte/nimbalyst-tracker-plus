@@ -172,6 +172,10 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
     }));
   }, [updateDocument]);
 
+  const setBlockedOnly = useCallback((blockedOnly: boolean) => {
+    updateDocument((current) => ({ ...current, filters: { ...current.filters, blockedOnly } }));
+  }, [updateDocument]);
+
   const toggleTrackerType = useCallback((type: string) => {
     updateDocument((current) => {
       const types = current.filters.trackerTypes;
@@ -286,6 +290,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
               <ViewFilters
                 completionStates={document.filters.completionStates}
                 scheduleHealth={document.filters.scheduleHealth}
+                blockedOnly={document.filters.blockedOnly}
                 trackerTypes={document.filters.trackerTypes}
                 trackerTypeOptions={trackerTypeOptions}
                 onToggleType={toggleTrackerType}
@@ -293,6 +298,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
                 totalCount={snapshot.items.length}
                 onToggleCompletion={toggleCompletionFilter}
                 onToggleSchedule={toggleScheduleFilter}
+                onChangeBlockedOnly={setBlockedOnly}
                 onReset={resetStateFilters}
               />
               <input className="nt-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter trackers…" aria-label="Search tracker items" />
@@ -459,9 +465,10 @@ function ReleaseFilter({ options, selected, legacyLaunch, onChange }: {
   );
 }
 
-function ViewFilters({ completionStates, scheduleHealth, trackerTypes, trackerTypeOptions, onToggleType, visibleCount, totalCount, onToggleCompletion, onToggleSchedule, onReset }: {
+function ViewFilters({ completionStates, scheduleHealth, blockedOnly, trackerTypes, trackerTypeOptions, onToggleType, visibleCount, totalCount, onToggleCompletion, onToggleSchedule, onChangeBlockedOnly, onReset }: {
   completionStates: CompletionState[];
   scheduleHealth: ScheduleHealth[];
+  blockedOnly: boolean;
   trackerTypes: string[];
   trackerTypeOptions: string[];
   onToggleType: (type: string) => void;
@@ -469,13 +476,15 @@ function ViewFilters({ completionStates, scheduleHealth, trackerTypes, trackerTy
   totalCount: number;
   onToggleCompletion: (state: CompletionState) => void;
   onToggleSchedule: (state: ScheduleHealth) => void;
+  onChangeBlockedOnly: (blockedOnly: boolean) => void;
   onReset: () => void;
 }) {
   const defaults = defaultTimelineStateFilters();
   const canReset = completionStates.length !== 1 || !completionStates.includes('active')
-    || scheduleHealth.length !== defaults.scheduleHealth.length
+    || scheduleHealth.length !== defaults.scheduleHealth.length || blockedOnly
     || trackerTypes.length !== defaults.trackerTypes.length || defaults.trackerTypes.some((type) => !trackerTypes.includes(type));
-  const isFiltered = completionStates.length !== 2 || scheduleHealth.length !== 3 || trackerTypeOptions.some((type) => !trackerTypes.includes(type));
+  const isFiltered = completionStates.length !== 2 || scheduleHealth.length !== 3 || blockedOnly
+    || trackerTypeOptions.some((type) => !trackerTypes.includes(type));
   return (
     <details className="nt-filter-menu">
       <summary className={isFiltered ? 'active' : ''}>Filters <span>{visibleCount}/{totalCount}</span></summary>
@@ -497,6 +506,13 @@ function ViewFilters({ completionStates, scheduleHealth, trackerTypes, trackerTy
               <span>{titleCase(state.replace('-', ' '))}</span>
             </label>
           ))}
+        </fieldset>
+        <fieldset>
+          <legend>Execution constraint</legend>
+          <label>
+            <input type="checkbox" checked={blockedOnly} onChange={(event) => onChangeBlockedOnly(event.target.checked)} />
+            <span>Blocked only</span>
+          </label>
         </fieldset>
         {trackerTypeOptions.length > 0 && <fieldset className="nt-type-filters">
           <legend>Tracker type</legend>
@@ -799,7 +815,7 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
                     <span className="nt-gantt-label">{item.progress == null ? '' : `${Math.round(item.progress)}%`}</span>
                   </div>
                 ))}
-                {forecastLeft !== null && forecastEnd !== targetEnd && <span className="nt-forecast-marker" style={{ left: forecastLeft }} title={`Forecast ${item.forecastDate}`} />}
+                {!isSummary && forecastLeft !== null && forecastEnd !== targetEnd && <span className="nt-forecast-marker" style={{ left: forecastLeft }} title={`Forecast ${item.forecastDate}`} />}
               </div>
             </React.Fragment>
           );
