@@ -1,4 +1,5 @@
 import { clampTimelineLabelWidth, compareReleases, featureContributionParentIds, timelineReleaseMembership } from './layout.ts';
+import type { ContainedRow, RowAnchor } from './layout.ts';
 import type {
   CompletionState,
   CriticalPathSummary,
@@ -213,6 +214,58 @@ export function dayNumber(value: string | null | undefined): number | null {
   if (!value) return null;
   const parsed = Date.parse(`${value.slice(0, 10)}T00:00:00Z`);
   return Number.isFinite(parsed) ? Math.floor(parsed / DAY_MS) : null;
+}
+
+interface RowGeometry {
+  anchor: Omit<RowAnchor, 'y'>;
+  markerLeft: number;
+  /** Own dates plus everything contained, in pixels. */
+  rollupLeft: number;
+  rollupRight: number;
+  /** The roll-up plus any marker that overhangs it. */
+  groupLeft: number;
+  groupRight: number;
+}
+
+export function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, markerSize: number): (RowGeometry | null)[] {
+  const result: (RowGeometry | null)[] = new Array(rows.length).fill(null);
+  // Contained rows follow their container, so a reverse pass sees them first.
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item, childCount, lastIndex } = rows[index]!;
+    const ownDays = [item.startDate, item.dueDate, item.forecastDate].map(dayNumber).filter((day): day is number => day !== null);
+    // A release must have an explicit schedule before it gets a time-grid shape.
+    if (item.primaryType === 'release' && !ownDays.length) continue;
+    const inheritedDay = dayNumber(item.inheritedTarget?.date);
+    const days = inheritedDay === null ? ownDays : [...ownDays, inheritedDay];
+    const isMilestone = item.primaryType === 'milestone';
+    const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
+    const center = (markerDay - rangeStart + 0.5) * pxPerDay;
+    const markerLeft = center - markerSize / 2;
+    const reach = markerSize * 0.75 + 2;
+    const barLeft = days.length ? (Math.min(...days) - rangeStart) * pxPerDay : Infinity;
+    const barRight = days.length ? (Math.max(...days) - rangeStart + 1) * pxPerDay : -Infinity;
+    if (!childCount) {
+      if (!days.length) continue;
+      const left = isMilestone ? center - reach : barLeft;
+      const right = isMilestone ? center + reach : barRight;
+      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
+      continue;
+    }
+    const contained = result.slice(index + 1, lastIndex + 1).filter((entry) => entry !== null);
+    if (!days.length && !contained.length) continue;
+    const rollupLeft = Math.min(barLeft, ...contained.map((entry) => entry.rollupLeft));
+    const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
+    const hasMarker = isMilestone && days.length > 0;
+    result[index] = {
+      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight },
+      markerLeft,
+      rollupLeft,
+      rollupRight,
+      groupLeft: Math.min(rollupLeft, hasMarker ? center - reach : rollupLeft, ...contained.map((entry) => entry.groupLeft)),
+      groupRight: Math.max(rollupRight, hasMarker ? center + reach : rollupRight, ...contained.map((entry) => entry.groupRight)),
+    };
+  }
+  return result;
 }
 
 export function dayToIso(day: number): string {

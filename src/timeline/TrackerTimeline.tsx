@@ -7,7 +7,7 @@ import type { EditorHostProps } from '@nimbalyst/extension-sdk';
 
 import { observeSharedTimeline, readSharedTimeline, timelineCollabAdapter } from './collab';
 import { TIMELINE_LABEL_WIDTH, arrowHead, clampTimelineLabelWidth, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, hasTimelineDates, releaseTimelineTree, roundedPath, timelineSummaryRows, visibleContainedRows } from './layout';
-import type { ContainedRow, RowAnchor } from './layout';
+import type { ContainedRow } from './layout';
 import {
   RELATIONSHIP_LABELS,
   activeUnscheduledItems,
@@ -23,6 +23,7 @@ import {
   emptyTimelineDocument,
   itemMatchesFilters,
   isComplete,
+  timelineGeometry,
   timelineScopeSelection,
   releaseFilterOptions,
   itemReference,
@@ -820,7 +821,7 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
                     <span><i style={{ width: `${item.progress ?? 0}%` }} /></span>
                   </div>
                 )}
-                {inherited && <span className="nt-inherited-target" style={{ left: left + pxPerDay / 2 }}
+                {inherited && entry && <span className="nt-inherited-target" style={{ left: left + pxPerDay / 2 }}
                   title={`${inherited.date} inherited from ${inherited.releaseTitle}`}><i aria-hidden="true" />Inherited</span>}
                 {entry && !inherited && (item.primaryType === 'milestone' ? hasTimelineDates(item) && (
                   <div className={`nt-milestone-marker health-${item.scheduleHealth} ${isCriticalPath ? 'nt-critical-path-item' : ''}`} style={{ left: entry.markerLeft }} title={`${item.title} · ${item.dueDate ?? item.forecastDate ?? item.startDate}`} />
@@ -853,54 +854,6 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
       )}
     </div>
   );
-}
-
-interface RowGeometry {
-  anchor: Omit<RowAnchor, 'y'>;
-  markerLeft: number;
-  /** Own dates plus everything contained, in pixels. */
-  rollupLeft: number;
-  rollupRight: number;
-  /** The roll-up plus any marker that overhangs it. */
-  groupLeft: number;
-  groupRight: number;
-}
-
-function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, markerSize: number): (RowGeometry | null)[] {
-  const result: (RowGeometry | null)[] = new Array(rows.length).fill(null);
-  // Contained rows follow their container, so a reverse pass sees them first.
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const { item, childCount, lastIndex } = rows[index]!;
-    const days = [item.startDate, item.dueDate, item.forecastDate, item.inheritedTarget?.date].map(dayNumber).filter((day): day is number => day !== null);
-    const isMilestone = item.primaryType === 'milestone';
-    const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
-    const center = (markerDay - rangeStart + 0.5) * pxPerDay;
-    const markerLeft = center - markerSize / 2;
-    const reach = markerSize * 0.75 + 2;
-    const barLeft = days.length ? (Math.min(...days) - rangeStart) * pxPerDay : Infinity;
-    const barRight = days.length ? (Math.max(...days) - rangeStart + 1) * pxPerDay : -Infinity;
-    if (!childCount) {
-      if (!days.length) continue;
-      const left = isMilestone ? center - reach : barLeft;
-      const right = isMilestone ? center + reach : barRight;
-      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
-      continue;
-    }
-    const contained = result.slice(index + 1, lastIndex + 1).filter((entry) => entry !== null);
-    if (!days.length && !contained.length) continue;
-    const rollupLeft = Math.min(barLeft, ...contained.map((entry) => entry.rollupLeft));
-    const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
-    const hasMarker = isMilestone && days.length > 0;
-    result[index] = {
-      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight },
-      markerLeft,
-      rollupLeft,
-      rollupRight,
-      groupLeft: Math.min(rollupLeft, hasMarker ? center - reach : rollupLeft, ...contained.map((entry) => entry.groupLeft)),
-      groupRight: Math.max(rollupRight, hasMarker ? center + reach : rollupRight, ...contained.map((entry) => entry.groupRight)),
-    };
-  }
-  return result;
 }
 
 function verifiedMilestoneWindow(

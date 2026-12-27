@@ -14,6 +14,7 @@ import {
   timelineRowRelationships,
   timelineScopeSelection,
   releaseFilterOptions,
+  timelineGeometry,
   milestoneSummaries,
   parseTimelineDocument,
   pullRequestReference,
@@ -87,6 +88,26 @@ test('release sorting persists and places missing dates after dated releases', (
   assert.deepEqual(sorted('name'), ['alpha', 'bravo', 'charlie']);
   assert.deepEqual(sorted('start'), ['charlie', 'bravo', 'alpha']);
   assert.deepEqual(sorted(view.releaseSort), ['charlie', 'bravo', 'alpha']);
+});
+
+test('undated release summaries have no geometry and their dated children keep theirs', () => {
+  const rangeStart = Date.parse('2030-01-01') / 86_400_000;
+  const row = (item, index, childCount = 0) => ({ item, childCount, lastIndex: index + childCount });
+  const child = { primaryType: 'task', startDate: '2030-01-04', dueDate: '2030-01-07' };
+  const undated = { primaryType: 'release', inheritedTarget: { date: '2030-01-03' } };
+  const geometry = timelineGeometry([
+    row({ primaryType: 'release' }, 0, 1), row(child, 1),
+    row({ primaryType: 'release', dueDate: '2030-01-06' }, 2, 1), row(child, 3),
+    row(undated, 4, 1), row(child, 5),
+  ], rangeStart, 10, 8);
+  assert.equal(geometry[0], null);
+  assert.equal(geometry[4], null);
+  assert.deepEqual([geometry[1].rollupLeft, geometry[1].rollupRight], [30, 70]);
+  assert.deepEqual([geometry[2].rollupLeft, geometry[2].rollupRight], [30, 70]);
+  for (const primaryType of ['feature', 'milestone', 'launch']) {
+    const [summary] = timelineGeometry([row({ primaryType }, 0, 1), row(child, 1)], rangeStart, 10, 8);
+    assert.deepEqual([summary.rollupLeft, summary.rollupRight], [30, 70]);
+  }
 });
 
 test('blocked-only filters execution independently of schedule health', () => {
