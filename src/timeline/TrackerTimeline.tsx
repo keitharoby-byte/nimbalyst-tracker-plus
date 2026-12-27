@@ -36,6 +36,7 @@ import type {
   CompletionState,
   CriticalPathSummary,
   MilestoneSummary,
+  ReleaseSort,
   RelationshipType,
   TimelineDocument,
   TimelineItem,
@@ -258,7 +259,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
   const blocked = snapshot.items.filter((item) => item.executionConstraint === 'blocked').length;
   const errors = snapshot.validation.filter((finding) => finding.severity === 'error').length;
   const truncated = snapshot.page.queryTruncated || snapshot.page.responseTruncated;
-  const releaseOptions = releaseFilterOptions(snapshot.items, document.filters.completionStates);
+  const releaseOptions = releaseFilterOptions(snapshot.items, document.filters.completionStates, document.view.releaseSort);
   const legacyLaunch = scope.roots.find((item) => item.primaryType === 'launch');
   const validationState = errors > 0 ? 'fail' : snapshot.validation.some((finding) => finding.severity === 'warning') ? 'warn' : 'pass';
   const missingSchema = snapshot.source.schemaDiscovery?.state === 'missing-with-live-rows'
@@ -286,7 +287,9 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
         <div className="nt-toolbar-actions">
           {document.view.mode !== 'report' && (
             <>
-              <ReleaseFilter options={releaseOptions} selected={scope.roots.filter((item) => item.primaryType === 'release').map((item) => item.id)} legacyLaunch={legacyLaunch} onChange={setReleaseFilter} />
+              <ReleaseFilter options={releaseOptions} selected={scope.roots.filter((item) => item.primaryType === 'release').map((item) => item.id)}
+                legacyLaunch={legacyLaunch} sort={document.view.releaseSort} onChange={setReleaseFilter}
+                onSort={(releaseSort) => setViewOptions({ releaseSort })} />
               <ViewFilters
                 completionStates={document.filters.completionStates}
                 scheduleHealth={document.filters.scheduleHealth}
@@ -414,7 +417,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
           {snapshot.items.length === 0 ? (
             <EmptyState shared={Boolean(sharedDoc)} />
           ) : document.view.mode === 'timeline' ? (
-            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} containerSummaries={document.view.summaryRows} featureSummaries={document.view.featureSummaryRows} sort={document.view.sort} dependencyLines={document.view.dependencyLines !== false} contextDependencies={contextDependencies} contributorCounts={contributorCounts} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} collapsedIds={collapsedIds} onToggleRollup={toggleRollup} onSelect={selectItem} onShowLinks={(id, entries) => { setSelectedLinks({ id, entries }); setSelectedId(id); }} selectedId={selectedId} />
+            <TimelineView items={filteredItems} allItems={snapshot.items} relationships={snapshot.relationships} containerSummaries={document.view.summaryRows} featureSummaries={document.view.featureSummaryRows} sort={document.view.sort} releaseSort={document.view.releaseSort} dependencyLines={document.view.dependencyLines !== false} contextDependencies={contextDependencies} contributorCounts={contributorCounts} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} collapsedIds={collapsedIds} onToggleRollup={toggleRollup} onSelect={selectItem} onShowLinks={(id, entries) => { setSelectedLinks({ id, entries }); setSelectedId(id); }} selectedId={selectedId} />
           ) : document.view.mode === 'graph' ? (
             <GraphView items={filteredItems} relationships={snapshot.relationships} onSelect={(id) => { setShowValidation(false); selectItem(id); }} selectedId={selectedId} />
           ) : (
@@ -434,11 +437,13 @@ function Metric({ label, value, tone = 'neutral' }: { label: string; value: numb
   return <div className={`nt-metric tone-${tone}`}><strong>{value}</strong><span>{label}</span></div>;
 }
 
-function ReleaseFilter({ options, selected, legacyLaunch, onChange }: {
+function ReleaseFilter({ options, selected, legacyLaunch, sort, onChange, onSort }: {
   options: TimelineItem[];
   selected: string[];
   legacyLaunch?: TimelineItem;
+  sort?: ReleaseSort;
   onChange: (selected: string[]) => void;
+  onSort: (sort?: ReleaseSort) => void;
 }) {
   const isFiltered = selected.length > 0 || Boolean(legacyLaunch);
   return (
@@ -446,6 +451,15 @@ function ReleaseFilter({ options, selected, legacyLaunch, onChange }: {
       <summary className={isFiltered ? 'active' : ''}>Releases <span>{legacyLaunch ? 'Legacy launch' : selected.length || 'All'}</span></summary>
       <div className="nt-filter-popover">
         {legacyLaunch && <small>Legacy launch · {legacyLaunch.title}</small>}
+        <label>
+          Sort releases
+          <select value={sort ?? ''} onChange={(event) => onSort((event.target.value || undefined) as ReleaseSort | undefined)}>
+            <option value="">Default</option>
+            <option value="name">Name (A–Z)</option>
+            <option value="start">Earliest start</option>
+            <option value="finish">Latest finish</option>
+          </select>
+        </label>
         {options.length ? (
           <fieldset>
             <legend>Select releases</legend>
@@ -562,13 +576,14 @@ function EmptyState({ shared }: { shared: boolean }) {
   );
 }
 
-function TimelineView({ items, allItems, relationships, containerSummaries, featureSummaries, sort, dependencyLines, contextDependencies, contributorCounts, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, collapsedIds, onToggleRollup, selectedId, onSelect, onShowLinks }: {
+function TimelineView({ items, allItems, relationships, containerSummaries, featureSummaries, sort, releaseSort, dependencyLines, contextDependencies, contributorCounts, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, collapsedIds, onToggleRollup, selectedId, onSelect, onShowLinks }: {
   items: TimelineItem[];
   allItems: TimelineItem[];
   relationships: TimelineRelationship[];
   containerSummaries: boolean;
   featureSummaries: boolean;
   sort?: TimelineSort;
+  releaseSort?: ReleaseSort;
   dependencyLines: boolean;
   contextDependencies: Map<string, string[]>;
   contributorCounts: ReadonlyMap<string, number>;
@@ -597,14 +612,14 @@ function TimelineView({ items, allItems, relationships, containerSummaries, feat
   const rows = useMemo<ContainedRow[]>(() => {
     const linkedIds = new Set(relationships.flatMap((edge) => [edge.sourceId, edge.targetId]));
     const required = new Set(items.filter((item) => linkedIds.has(item.id) || item.primaryType !== 'task' || isComplete(item)).map((item) => item.id));
-    if (!summaryRows) return containedRows(items.filter((item) => hasTimelineDates(item) || required.has(item.id)), new Map(), sort);
+    if (!summaryRows) return containedRows(items.filter((item) => hasTimelineDates(item) || required.has(item.id)), new Map(), sort, releaseSort);
     const tree = releaseTimelineTree(items, allItems, relationships, containerSummaries, featureSummaries);
     for (const key of tree.aliases.keys()) required.add(key);
-    return timelineSummaryRows(tree.items, tree.parents, required, sort).map((row) => {
+    return timelineSummaryRows(tree.items, tree.parents, required, sort, releaseSort).map((row) => {
       const source = tree.aliases.get(row.item.id);
       return source ? { ...row, item: source, key: row.item.id } : row;
     });
-  }, [items, allItems, relationships, containerSummaries, featureSummaries, sort, summaryRows]);
+  }, [items, allItems, relationships, containerSummaries, featureSummaries, sort, releaseSort, summaryRows]);
   const visibleRows = useMemo(() => visibleContainedRows(rows, collapsedIds), [rows, collapsedIds]);
   const branchedFeatureIds = useMemo(() => new Set(rows.filter((row) => row.key).map((row) => row.item.id)), [rows]);
   const rowRelationships = useMemo(() => timelineRowRelationships(allItems, relationships,

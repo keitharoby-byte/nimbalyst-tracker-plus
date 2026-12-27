@@ -193,6 +193,7 @@ export interface TimelineDocument {
     featureSummaryRows: boolean;
     labelWidth?: number;
     sort?: TimelineSort;
+    releaseSort?: ReleaseSort;
     dependencyLines?: boolean;
   };
   filters: {
@@ -211,6 +212,7 @@ export interface TimelineDocument {
 }
 
 export type TimelineSort = 'name' | 'date';
+export type ReleaseSort = 'name' | 'start' | 'finish';
 
 export interface MilestoneSummary {
   validation: ValidationFinding[];
