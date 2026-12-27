@@ -475,11 +475,12 @@ function milestoneDeliverables(
   relationships: TimelineRelationship[],
   milestoneId: string,
 ): { deliverables: TimelineItem[]; releaseIds: Set<string> } {
-  const itemsById = new Map(items.filter((item) => !item.boundary && !item.archived).map((item) => [item.id, item]));
+  const itemsById = new Map(items.filter((item) => !item.archived).map((item) => [item.id, item]));
   const primary = new Set<string>();
   const releaseIds = new Set<string>();
   const members = new Map<string, Set<string>>();
-  const contributors = new Map<string, Set<string>>();
+  const collections = new Map<string, Set<string>>();
+  const contributingFeatures = new Map<string, Set<string>>();
   const containers = new Set(['milestone', 'release', 'launch']);
   const addMember = (index: Map<string, Set<string>>, parent: string, child: string) => {
     const children = index.get(parent) ?? new Set<string>();
@@ -494,33 +495,45 @@ function milestoneDeliverables(
     if (!child || !parent || child.id === parent.id) continue;
     const isMember = inverse || edge.relationshipType === 'in-collection';
     const isPrimary = edge.relationshipType === 'contributes-to' && edge.primaryContribution;
-    if (isPrimary && parent.id === milestoneId) primary.add(child.id);
+    if (isPrimary && parent.id === milestoneId && !child.boundary) primary.add(child.id);
+    if (isMember || edge.relationshipType === 'part-of-launch') addMember(collections, child.id, parent.id);
     if (isMember) {
       addMember(members, parent.id, child.id);
       if (parent.id === milestoneId && child.primaryType === 'release') releaseIds.add(child.id);
     }
     if ((isMember || isPrimary) && child.id === milestoneId && parent.primaryType === 'release') releaseIds.add(parent.id);
     if (edge.relationshipType === 'contributes-to' && parent.primaryType === 'feature'
-      && ['task', 'bug', 'gap', 'surface-gap'].includes(child.primaryType)) addMember(contributors, parent.id, child.id);
+      && ['task', 'bug', 'gap', 'surface-gap'].includes(child.primaryType)) addMember(contributingFeatures, child.id, parent.id);
   }
   const ids = primary.size ? primary : new Set([...(members.get(milestoneId) ?? [])]
     .filter((id) => !containers.has(itemsById.get(id)!.primaryType)));
   if (releaseIds.size) {
-    const isContainer = (id: string) => containers.has(itemsById.get(id)!.primaryType) || itemsById.get(id)!.primaryType === 'feature';
-    for (const id of ids) if (isContainer(id)) ids.delete(id);
-    const visited = new Set<string>();
-    const pending = [...releaseIds];
-    while (pending.length) {
-      const parent = pending.pop()!;
-      if (visited.has(parent)) continue;
-      visited.add(parent);
-      for (const child of [...(members.get(parent) ?? []), ...(contributors.get(parent) ?? [])]) {
-        if (isContainer(child)) pending.push(child);
-        else ids.add(child);
+    const releasesAbove = (starts: Iterable<string> = []) => {
+      const seen = new Set<string>();
+      const releases = new Set<string>();
+      const pending = [...starts];
+      while (pending.length) {
+        const parent = pending.pop()!;
+        if (seen.has(parent)) continue;
+        seen.add(parent);
+        if (itemsById.get(parent)!.primaryType === 'release') releases.add(parent);
+        else pending.push(...(collections.get(parent) ?? []));
+      }
+      return releases;
+    };
+    ids.clear();
+    for (const item of itemsById.values()) {
+      if (item.boundary || containers.has(item.primaryType) || item.primaryType === 'feature') continue;
+      const ownReleases = releasesAbove(collections.get(item.id));
+      if (ownReleases.size) {
+        if ([...ownReleases].some((id) => releaseIds.has(id))) ids.add(item.id);
+      } else {
+        const inherited = releasesAbove(contributingFeatures.get(item.id));
+        if (inherited.size === 1 && [...inherited].some((id) => releaseIds.has(id))) ids.add(item.id);
       }
     }
   }
-  return { deliverables: [...ids].map((id) => itemsById.get(id)!), releaseIds };
+  return { deliverables: [...ids].map((id) => itemsById.get(id)!).filter((item) => !item.boundary), releaseIds };
 }
 
 function milestoneAchieved(milestone: TimelineItem): boolean {

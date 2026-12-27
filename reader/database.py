@@ -41,7 +41,7 @@ try:
     )
     from .query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort
     from .registry import bundled_diagnostics, effective_registry
-    from .rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, audit_rollups
+    from .rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, WORK_TYPES, audit_rollups, releases_above
     from .traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage
     from .workspaces import WorkspaceScope, local_issue_key, tracker_scope
 except ImportError:  # pragma: no cover - used when server.py runs as a script
@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover - used when server.py runs as a script
     )
     from query import PredicateCompiler, decode_cursor, encode_cursor, expand_saved_query, predicate_matches, resolve_dispatch_fail_on_policy, resolve_dispatch_scope_policy, sort_sql, validate_sort  # type: ignore[no-redef]
     from registry import bundled_diagnostics, effective_registry  # type: ignore[no-redef]
-    from rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, audit_rollups  # type: ignore[no-redef]
+    from rollup_audit import NO_RELEASE_EXCEPTION, TBD_RELEASE, WORK_TYPES, audit_rollups, releases_above  # type: ignore[no-redef]
     from traverse import archived_explicitly_allowed, edge_matches, neighbor, validate_stage  # type: ignore[no-redef]
     from workspaces import WorkspaceScope, local_issue_key, tracker_scope
 
@@ -4041,7 +4041,8 @@ class NativeTrackerReader:
         primary: dict[str, set[str]] = {item_id: set() for item_id in milestone_ids}
         releases: dict[str, set[str]] = {item_id: set() for item_id in milestone_ids}
         members: dict[str, set[str]] = {}
-        contributions: dict[str, set[str]] = {}
+        collections: dict[str, set[str]] = {}
+        contributing_features: dict[str, set[str]] = {}
         for edge in edges:
             if edge["state"] != "active":
                 continue
@@ -4054,8 +4055,10 @@ class NativeTrackerReader:
             if kind == "contributes-to":
                 if parent in milestone_ids and edge.get("primaryContribution"):
                     primary[parent].add(child)
-                if items_by_id[parent]["primaryType"] == "feature" and items_by_id[child]["primaryType"] in {"task", "bug", "gap", "surface-gap"}:
-                    contributions.setdefault(parent, set()).add(child)
+                if items_by_id[parent]["primaryType"] == "feature" and items_by_id[child]["primaryType"] in WORK_TYPES:
+                    contributing_features.setdefault(child, set()).add(parent)
+            if kind in {"in-collection", "has-item", "part-of-launch"}:
+                collections.setdefault(child, set()).add(parent)
             if kind in {"in-collection", "has-item"}:
                 members.setdefault(parent, set()).add(child)
                 if parent in milestone_ids and child in release_ids:
@@ -4066,25 +4069,26 @@ class NativeTrackerReader:
                 releases[child].add(parent)
 
         containers = {"milestone", "release", "launch"}
+        work_by_release: dict[str, set[str]] = {}
+        if any(releases.values()):
+            for child, item in items_by_id.items():
+                if item["primaryType"] in containers | {"feature"} or item.get("boundary"):
+                    continue
+                placements = releases_above(collections.get(child, ()), collections, items_by_id)
+                if not placements:
+                    inherited = releases_above(contributing_features.get(child, ()), collections, items_by_id)
+                    if len(inherited) == 1:
+                        placements = inherited
+                for release in placements:
+                    work_by_release.setdefault(release, set()).add(child)
+
         result = {}
         for milestone_id in milestone_ids:
             ids = primary[milestone_id] or {
                 child for child in members.get(milestone_id, set()) if items_by_id[child]["primaryType"] not in containers
             }
             if releases[milestone_id]:
-                ids = {child for child in ids if items_by_id[child]["primaryType"] not in containers | {"feature"}}
-                visited = set()
-                pending = list(releases[milestone_id])
-                while pending:
-                    parent = pending.pop()
-                    if parent in visited:
-                        continue
-                    visited.add(parent)
-                    for child in members.get(parent, set()) | contributions.get(parent, set()):
-                        if items_by_id[child]["primaryType"] in containers | {"feature"}:
-                            pending.append(child)
-                        else:
-                            ids.add(child)
+                ids = set().union(*(work_by_release.get(release, ()) for release in releases[milestone_id]))
             result[milestone_id] = [items_by_id[child] for child in sorted(ids) if not items_by_id[child].get("boundary")]
         return result, releases
 
@@ -5061,6 +5065,7 @@ class NativeTrackerReader:
                     )
             governed_types = {"task", "plan", "feature", "adr", "test", "evidence", "evidence-packet"}
             if item["primaryType"] != "milestone" and item_types.intersection(governed_types) and incident[item["id"]] == 0:
+                rejected = not item.get("statusCategory") and str(item.get("workflow") or "").strip().lower() == "rejected"
                 if item.get("tags") and not item.get("_launchScopeExplicit"):
                     findings.append(self._finding(
                         "standalone-seed",
@@ -5068,7 +5073,7 @@ class NativeTrackerReader:
                         f"{item.get('issueKey') or item['id']} is an intentionally tagged standalone projection seed with no typed relationship.",
                         item_ids=[item["id"]],
                     ))
-                else:
+                elif not self._is_complete(item) and not rejected:
                     findings.append(self._finding(
                         "orphan-item",
                         "warning",

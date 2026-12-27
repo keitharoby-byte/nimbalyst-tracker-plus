@@ -918,7 +918,9 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   `contributes-to` link to a feature, a release target that has not passed, and
   membership in any closed release. Feature roll-ups and backlog are excluded.
 - Flags a work item with its own due date inside a dated release as a warning.
-  The work item's due date still drives its overdue indicator.
+  Use the `own-date` tag when that date is intentional. A tagged date after the
+  release target raises `rollup-work-dated-after-release`. The item's due date
+  still drives its overdue indicator, and the other audit checks still apply.
 - A row with no dates of its own is placed at its sole release's target date.
   The saved timeline exposes that placement as `inheritedTarget` with a date,
   release ID, and release title. Explicit dates drive schedule calculations.
@@ -960,6 +962,7 @@ same policy and registry override still apply.
   "rollupPolicy": {
     "releaseWorkTag": "release-work",
     "tbdReleaseTag": "release-tbd",
+    "ownDateTag": "own-date",
     "noReleaseReasonField": "noReleaseReason",
     "directWorkMilestones": ["Launch readiness"]
   }
@@ -970,7 +973,8 @@ same policy and registry override still apply.
 
 Use this for a durable Markdown status report for one milestone or all major
 milestones. Achieved milestones show 100%. A milestone linked by collection to
-a release includes the release's work, including work under features. Other
+a release counts work placed in its releases. A row without its own release
+counts when its contributing features resolve to exactly one release. Other
 milestones use active primary deliverables when present and direct collection
 members otherwise. The report includes workspace roll-up finding totals and
 lists findings relevant to each milestone. Use `native_tracker_validate_rollups`

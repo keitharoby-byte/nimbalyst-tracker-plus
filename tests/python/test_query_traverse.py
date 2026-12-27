@@ -1070,6 +1070,63 @@ class QueryTraverseTests(unittest.TestCase):
         blocked = self.reader.query_items({**params, "where": {"field": "status", "op": "eq", "value": "blocked"}})["nodes"]
         self.assertEqual([(item["id"], item["status"], item["workflow"]) for item in blocked], [("report-unplaced", "blocked", "in-progress")])
 
+    def test_own_date_tag_preserves_the_release_target_check(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            self._insert(connection, "release", None, "release", {"targetDate": "2030-03-31"})
+            for item_id, due, tags in (
+                ("early", "2030-03-20", [" OWN-DATE "]),
+                ("same", "2030-03-31", ["own-date"]),
+                ("late", "2030-04-01", ["own-date"]),
+                ("untagged", "2030-03-20", []),
+                ("custom", "2030-03-20", ["custom-date"]),
+            ):
+                self._insert(connection, item_id, None, "task", {
+                    "status": "open", "collection": "release", "dueDate": due, "tags": tags,
+                })
+            connection.commit()
+        params = {"workspacePath": self.workspace, "asOf": "2030-03-01"}
+        findings = self.reader.validate_rollups(params)["findings"]
+        self.assertCountEqual(
+            [(row["itemIds"][0], row["code"]) for row in findings if row["code"].startswith("rollup-work-dated")],
+            [("late", "rollup-work-dated-after-release"),
+             ("untagged", "rollup-work-dated-in-release"), ("custom", "rollup-work-dated-in-release")],
+        )
+        self.assertTrue(any(row["code"] == "rollup-feature-missing" and row["itemIds"] == ["early"] for row in findings))
+        self._write_registry_override({"rollupPolicy": {"ownDateTag": "Custom-Date"}})
+        findings = self.reader.validate_rollups(params)["findings"]
+        self.assertFalse(any(row["code"].startswith("rollup-work-dated") and row["itemIds"][0] == "custom" for row in findings))
+        self.assertTrue(any(row["code"] == "rollup-work-dated-in-release" and row["itemIds"][0] == "early" for row in findings))
+
+    def test_milestone_report_counts_effective_release_work_and_warns_only_for_active_orphans(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            for item_id, item_type, fields in (
+                ("milestone", "milestone", {}),
+                ("early", "release", {"collection": "milestone", "targetDate": "2030-03-31"}),
+                ("late", "release", {"targetDate": "2030-06-30"}),
+                ("feature", "feature", {"collection": "early"}),
+                ("late-feature", "feature", {"collection": "late"}),
+                ("explicit", "task", {"status": "done", "collection": "early"}),
+                ("inherited", "bug", {"status": "done"}),
+                ("elsewhere", "task", {"status": "open", "collection": "late"}),
+                ("ambiguous", "task", {"status": "open"}),
+                ("milestone-only", "task", {"status": "open", "collection": "milestone"}),
+            ):
+                self._insert(connection, item_id, None, item_type, fields)
+            for item_id in ("explicit", "inherited", "elsewhere", "ambiguous"):
+                self._link(connection, f"feature-{item_id}", None, item_id, "feature", "contributes-to")
+            self._link(connection, "second-feature", None, "ambiguous", "late-feature", "contributes-to")
+            for status in ("done", "rejected", "cancelled", "open", "draft"):
+                self._insert(connection, f"orphan-{status}", None, "task", {"status": status})
+            connection.commit()
+        params = {"workspacePath": self.workspace, "asOf": "2030-03-01"}
+        report = self.reader.milestone_report(params)
+        section = report["milestones"][0]
+        self.assertEqual((section["completeCount"], section["deliverableCount"], section["progress"]), (2, 2, 100))
+        orphans = {row["itemIds"][0] for row in report["validation"]["findings"] if row["code"] == "orphan-item"}
+        self.assertEqual(orphans, {"orphan-open", "orphan-draft"})
+
     def test_workspace_timeline_keeps_custom_types_and_native_blocker_links(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             self._insert(connection, "unlinked-idea", "IDEA-1", "idea", {"status": "open"})
