@@ -199,6 +199,7 @@ export interface TimelineDocument {
     includeUnscheduled: boolean;
     completionStates: CompletionState[];
     scheduleHealth: ScheduleHealth[];
+    blockedOnly: boolean;
     trackerTypes: string[];
     from?: string;
     to?: string;

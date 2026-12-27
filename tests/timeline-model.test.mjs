@@ -72,6 +72,29 @@ test('work linked to multiple features in one undated release still belongs to t
   assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['release'] }).memberIds].sort(), ['first', 'second', 'work']);
 });
 
+test('blocked-only filters execution independently of schedule health', () => {
+  const document = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: {
+      items: [
+        { id: 'blocked-on-track', title: 'Blocked on track', primaryType: 'task', scheduleHealth: 'on-track', executionConstraint: 'blocked' },
+        { id: 'blocked-late', title: 'Blocked late', primaryType: 'task', scheduleHealth: 'late', executionConstraint: 'blocked' },
+        { id: 'waiting', title: 'Waiting', primaryType: 'task', scheduleHealth: 'late', executionConstraint: 'waiting' },
+        { id: 'clear', title: 'Clear', primaryType: 'task', scheduleHealth: 'at-risk', executionConstraint: 'clear' },
+      ],
+    },
+  }));
+  const visible = (filters) => document.snapshot.items.filter((item) => itemMatchesFilters(item, filters)).map(({ id }) => id);
+
+  assert.equal(document.filters.blockedOnly, false);
+  assert.equal(visible(document.filters).length, 4);
+  document.filters.blockedOnly = true;
+  const saved = parseTimelineDocument(JSON.stringify(document));
+  assert.deepEqual(visible(saved.filters), ['blocked-on-track', 'blocked-late']);
+  assert.deepEqual(visible({ ...saved.filters, scheduleHealth: ['late'] }), ['blocked-late']);
+  assert.equal(defaultTimelineStateFilters().blockedOnly, false);
+});
+
 test('completion and schedule filters compose and pull request references stay safe', () => {
   const document = parseTimelineDocument(JSON.stringify({
     version: 2,
