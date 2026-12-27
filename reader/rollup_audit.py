@@ -6,6 +6,23 @@ WORK_TYPES = {"task", "bug", "surface-gap", "gap"}
 NO_RELEASE_EXCEPTION = "rollup-no-release-exception"
 TBD_RELEASE = "rollup-release-tbd"
 
+
+def releases_above(start_ids, collections, items_by_id):
+    seen = set()
+    pending = list(start_ids)
+    releases = set()
+    while pending:
+        item_id = pending.pop()
+        if item_id in seen:
+            continue
+        seen.add(item_id)
+        if items_by_id[item_id]["primaryType"] == "release":
+            releases.add(item_id)
+        else:
+            pending.extend(collections.get(item_id, ()))
+    return releases
+
+
 def product_keys(fields):
     def normalize(value):
         key = "-".join(value.strip().lower().split())
@@ -39,17 +56,6 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         elif relationship == "contributes-to" and by_id[target]["primaryType"] == "feature":
             contributing_features[source].add(target)
 
-    def releases_above(start_ids):
-        seen = set()
-        frontier = set(start_ids)
-        releases = set()
-        while frontier:
-            found = {item_id for item_id in frontier if by_id[item_id]["primaryType"] == "release"}
-            releases.update(found)
-            seen.update(frontier)
-            frontier = set().union(*(collections[item_id] for item_id in frontier - found)) - seen
-        return releases
-
     def label(item_id):
         item = by_id[item_id]
         return item.get("issueKey") or item_id
@@ -77,6 +83,7 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
             allowed_milestones.update(matches)
     release_work_tag = policy.get("releaseWorkTag", "release-work").strip().casefold()
     tbd_release_tag = policy.get("tbdReleaseTag", "release-tbd").casefold()
+    own_date_tag = policy.get("ownDateTag", "own-date").strip().casefold()
     tbd_releases = {item["id"] for item in items if item["primaryType"] == "release"
                     and any(tag.strip().casefold() == tbd_release_tag for tag in item.get("tags", []))}
     no_release_field = policy.get("noReleaseReasonField", "noReleaseReason")
@@ -95,7 +102,9 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         release_work = any(tag.strip().casefold() == release_work_tag for tag in work.get("tags", []))
         if not features and not (release_work and in_release_directly):
             finding("rollup-feature-missing", "Open work needs an active contributes-to link to a feature.", [work_id])
-        releases = sorted(releases_above(direct_parents) or releases_above(features))
+        releases = sorted(releases_above(direct_parents, collections, by_id)
+                          or releases_above(features, collections, by_id))
+        keeps_own_date = any(tag.strip().casefold() == own_date_tag for tag in work.get("tags", []))
         reason = fields.get(no_release_field)
         if not releases and isinstance(reason, str) and reason.strip():
             finding(NO_RELEASE_EXCEPTION, f"No release by design: {reason.strip()[:500]}", [work_id], "info")
@@ -119,7 +128,10 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
             elif target < as_of:
                 finding("rollup-release-overdue", f"Open work is past the {target} target for {label(release_id)}.", [work_id, release_id])
             if target and work.get("dueDate"):
-                finding("rollup-work-dated-in-release", f"Open work has its own due date inside dated release {label(release_id)}.", [work_id, release_id], "warning")
+                if not keeps_own_date:
+                    finding("rollup-work-dated-in-release", f"Open work has its own due date inside dated release {label(release_id)}.", [work_id, release_id], "warning")
+                elif work["dueDate"] > target:
+                    finding("rollup-work-dated-after-release", f"Due date {work['dueDate']} is after the {target} target of release {label(release_id)}.", [work_id, release_id], "warning")
             work_products = products[work_id] or set().union(*(products[feature] for feature in features))
             release_products = products[release_id]
             if work_products and release_products and work_products.isdisjoint(release_products):

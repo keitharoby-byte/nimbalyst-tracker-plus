@@ -389,6 +389,33 @@ test('milestone progress is derived from primary deliverables and ignores the st
   assert.equal(derivedMilestoneProgress([]), 0);
 });
 
+test('milestones with releases count explicit work and work inherited from one release', () => {
+  const record = (id, primaryType, workflow = 'open', extra = {}) => ({ id, title: id, primaryType, workflow, ...extra });
+  const link = (sourceId, targetId, relationshipType = 'in-collection') => ({ sourceId, targetId, relationshipType, state: 'active' });
+  const { snapshot } = parseTimelineDocument(JSON.stringify({
+    version: 2,
+    snapshot: {
+      items: [
+        record('milestone', 'milestone'), record('early', 'release'),
+        record('late', 'release', 'open', { boundary: true }),
+        record('feature', 'feature'), record('late-feature', 'feature'),
+        record('explicit', 'task', 'done'), record('inherited', 'bug', 'done'),
+        record('elsewhere', 'task'), record('ambiguous', 'task'), record('milestone-only', 'task'),
+      ],
+      relationships: [
+        link('early', 'milestone'), link('feature', 'early'), link('late-feature', 'late'),
+        link('explicit', 'early'), link('elsewhere', 'late'), link('milestone-only', 'milestone'),
+        ...['explicit', 'inherited', 'elsewhere', 'ambiguous'].map((id) => link(id, 'feature', 'contributes-to')),
+        link('ambiguous', 'late-feature', 'contributes-to'),
+      ],
+    },
+  }));
+  const summary = milestoneSummaries(snapshot)[0];
+  assert.deepEqual(summary.deliverables.map(({ id }) => id).sort(), ['explicit', 'inherited']);
+  assert.equal(summary.progress, 100);
+  assert.equal(snapshot.milestones[0].progress, 100);
+});
+
 test('completed milestones show 100% and active milestones count native collection members', () => {
   const record = (id, primaryType, workflow, extra = {}) => ({ id, title: id, primaryType, workflow, ...extra });
   const link = (sourceId, targetId, relationshipType, state = 'active') => ({ sourceId, targetId, relationshipType, state });
