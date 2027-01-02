@@ -8,6 +8,7 @@ import {
   contextualDependencies,
   defaultTimelineStateFilters,
   deriveTimelineRange,
+  deriveTimelineRowRange,
   derivedMilestoneProgress,
   effectiveDeliverableProgress,
   itemMatchesFilters,
@@ -176,20 +177,68 @@ test('release sorting persists and places missing dates after dated releases', (
   assert.deepEqual(sorted(view.releaseSort), ['charlie', 'bravo', 'alpha']);
 });
 
-test('undated release summaries have no geometry and their dated children keep theirs', () => {
+test('release branches use local work dates for their bars and the time axis', () => {
+  const record = (id, primaryType, startDate, dueDate) => ({ id, title: id, primaryType, startDate, dueDate });
+  const { snapshot, view } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [
+      record('a', 'release', null, '2030-03-10'),
+      record('b', 'release', null, '2030-06-30'),
+      record('c', 'release', null, null),
+      record('shared', 'feature', '2030-02-01', '2030-08-25'),
+      record('a-work', 'task', '2030-03-03', '2030-03-08'),
+      record('b-work', 'task', '2030-06-14', '2030-06-20'),
+      record('undated-work', 'task', null, null),
+    ],
+    relationships: [
+      ['shared', 'a', 'in-collection'], ['shared', 'b', 'in-collection'], ['shared', 'c', 'in-collection'],
+      ['a-work', 'a', 'in-collection'], ['b-work', 'b', 'in-collection'], ['undated-work', 'c', 'in-collection'],
+      ['a-work', 'shared', 'contributes-to'], ['b-work', 'shared', 'contributes-to'],
+      ['undated-work', 'shared', 'contributes-to'],
+    ].map(([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active' })),
+  } }));
+  const day = (date) => Date.parse(date) / 86_400_000;
+  const draw = (releases, featureSummaryRows = true) => {
+    const scope = timelineScopeSelection(snapshot, { releases });
+    const members = snapshot.items.filter((item) => timelineItemInScope(item, scope));
+    const items = timelineReleaseRows(members, snapshot.items, snapshot.relationships, featureSummaryRows);
+    const rows = timelineDisplayRows(items, snapshot, { ...view, summaryRows: true, featureSummaryRows });
+    const range = deriveTimelineRowRange(rows);
+    const geometry = timelineGeometry(rows, range.start, 5, 8);
+    const groups = rows.flatMap((row, index) => {
+      if (!['release', 'feature'].includes(row.item.primaryType)) return [];
+      const entry = geometry[index];
+      return [[row.item.id, entry && [range.start + entry.rollupLeft / 5, range.start + entry.rollupRight / 5 - 1]]];
+    });
+    return { groups, rows, range };
+  };
+
+  const a = draw(['a']);
+  assert.deepEqual(a.groups, [['a', [day('2030-03-03'), day('2030-03-10')]], ['shared', [day('2030-03-03'), day('2030-03-08')]]]);
+  assert.equal(a.rows.find((row) => row.item.id === 'shared').item.dueDate, '2030-08-25');
+  assert.deepEqual(a.range, { start: day('2030-03-03') - 7, end: day('2030-03-10') + 14 });
+  const b = draw(['b']);
+  assert.deepEqual(b.groups, [['b', [day('2030-06-14'), day('2030-06-30')]], ['shared', [day('2030-06-14'), day('2030-06-20')]]]);
+  assert.deepEqual(draw(['a', 'b']).groups, [...a.groups, ...b.groups]);
+  assert.deepEqual(draw(['c']).groups, [['c', null], ['shared', null]]);
+  assert.deepEqual(draw([]).groups, [...a.groups, ...b.groups, ...draw(['c']).groups]);
+  assert.deepEqual(draw(['a'], false).groups.find(([id]) => id === 'a'), a.groups[0]);
+
+  snapshot.items.find((item) => item.id === 'a-work').forecastDate = '2030-03-12';
+  assert.deepEqual(draw(['a']).groups, [
+    ['a', [day('2030-03-03'), day('2030-03-12')]], ['shared', [day('2030-03-03'), day('2030-03-12')]],
+  ]);
+});
+
+test('an undated summary gets a span only when it has dated descendants', () => {
   const rangeStart = Date.parse('2030-01-01') / 86_400_000;
   const row = (item, index, childCount = 0) => ({ item, childCount, lastIndex: index + childCount });
   const child = { primaryType: 'task', startDate: '2030-01-04', dueDate: '2030-01-07' };
-  const undated = { primaryType: 'release', inheritedTarget: { date: '2030-01-03' } };
   const geometry = timelineGeometry([
     row({ primaryType: 'release' }, 0, 1), row(child, 1),
-    row({ primaryType: 'release', dueDate: '2030-01-06' }, 2, 1), row(child, 3),
-    row(undated, 4, 1), row(child, 5),
+    row({ primaryType: 'release' }, 2, 1), row({ primaryType: 'task' }, 3),
   ], rangeStart, 10, 8);
-  assert.equal(geometry[0], null);
-  assert.equal(geometry[4], null);
-  assert.deepEqual([geometry[1].rollupLeft, geometry[1].rollupRight], [30, 70]);
-  assert.deepEqual([geometry[2].rollupLeft, geometry[2].rollupRight], [30, 70]);
+  assert.deepEqual([geometry[0].rollupLeft, geometry[0].rollupRight], [30, 70]);
+  assert.equal(geometry[2], null);
   for (const primaryType of ['feature', 'milestone', 'launch']) {
     const [summary] = timelineGeometry([row({ primaryType }, 0, 1), row(child, 1)], rangeStart, 10, 8);
     assert.deepEqual([summary.rollupLeft, summary.rollupRight], [30, 70]);

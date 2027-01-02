@@ -19,7 +19,7 @@ import {
   contextualDependencies,
   dayNumber,
   dayToIso,
-  deriveTimelineRange,
+  deriveTimelineRowRange,
   emptyTimelineDocument,
   itemMatchesFilters,
   isComplete,
@@ -660,12 +660,11 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
   const proposedLabelWidth = (width: number) => Math.min(clampTimelineLabelWidth(width), labelMax);
   const rowRelationships = useMemo(() => timelineRowRelationships(allItems, relationships,
     new Set(visibleRows.map(({ row }) => row.item.id))), [allItems, relationships, visibleRows]);
-  const rowItems = useMemo(() => rows.map((row) => row.item), [rows]);
   const unscheduled = activeUnscheduledItems(undated);
   const excludedUndated = undated.length - unscheduled.length;
   const allItemsById = useMemo(() => new Map(allItems.map((item) => [item.id, item])), [allItems]);
   const criticalIds = useMemo(() => new Set(criticalPathIds), [criticalPathIds]);
-  const range = useMemo(() => deriveTimelineRange(rowItems), [rowItems]);
+  const range = useMemo(() => deriveTimelineRowRange(rows), [rows]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return undefined;
@@ -805,7 +804,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
           const isCriticalPath = criticalIds.has(item.id);
           const isSummary = row.childCount > 0;
           const isSummaryChild = row.depth > 0;
-          const inherited = item.inheritedTarget;
+          const inherited = row.releaseFeature ? undefined : item.inheritedTarget;
           const start = dayNumber(item.startDate) ?? dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(inherited?.date) ?? range.start;
           const targetEnd = dayNumber(item.dueDate) ?? start;
           const forecastEnd = dayNumber(item.forecastDate);
@@ -858,7 +857,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
                     <span className="nt-gantt-label">{item.progress == null ? '' : `${Math.round(item.progress)}%`}</span>
                   </div>
                 ))}
-                {!isSummary && forecastLeft !== null && forecastEnd !== targetEnd && <span className="nt-forecast-marker" style={{ left: forecastLeft }} title={`Forecast ${item.forecastDate}`} />}
+                {!row.releaseFeature && !isSummary && forecastLeft !== null && forecastEnd !== targetEnd && <span className="nt-forecast-marker" style={{ left: forecastLeft }} title={`Forecast ${item.forecastDate}`} />}
               </div>
             </React.Fragment>
           );
