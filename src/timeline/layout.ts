@@ -12,6 +12,8 @@ export interface ContainedRow {
   item: TimelineItem;
   /** View identity for repeated feature rows. Tracker identity remains item.id. */
   key?: string;
+  /** Feature rows inside a release take their span from displayed descendants. */
+  releaseFeature?: boolean;
   /** Zero for a row that nothing contains. */
   depth: number;
   childCount: number;
@@ -294,12 +296,13 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
     let nextRelease = 0;
     return siblings.map((item) => item.primaryType === 'release' ? releases[nextRelease++]! : item);
   };
-  const append = (item: TimelineItem, depth: number, rails: boolean[]): ContainedRow => {
+  const append = (item: TimelineItem, depth: number, rails: boolean[], insideRelease: boolean): ContainedRow => {
     const contained = orderReleases(children.get(item.id) ?? []);
     const row: ContainedRow = { item, depth, childCount: contained.length, lastIndex: rows.length, nestedLevels: 0, rails };
+    if (insideRelease && item.primaryType === 'feature') row.releaseFeature = true;
     rows.push(row);
     contained.forEach((child, index) => {
-      const nested = append(child, depth + 1, [...rails, index < contained.length - 1]);
+      const nested = append(child, depth + 1, [...rails, index < contained.length - 1], insideRelease || item.primaryType === 'release');
       row.nestedLevels = Math.max(row.nestedLevels, nested.nestedLevels + 1);
     });
     row.lastIndex = rows.length - 1;
@@ -315,7 +318,7 @@ export function containedRows(visible: TimelineItem[], parents: Map<string, stri
     return naturalTitleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id);
   });
   const groupedRoots = [...roots.filter((item) => children.has(item.id)), ...roots.filter((item) => !children.has(item.id))];
-  for (const item of orderReleases(groupedRoots)) append(item, 0, []);
+  for (const item of orderReleases(groupedRoots)) append(item, 0, [], false);
   return rows;
 }
 

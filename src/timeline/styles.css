@@ -183,7 +183,7 @@
 .nt-containers, .nt-dependencies { position: absolute; pointer-events: none; overflow: hidden; }
 .nt-container { position: absolute; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--nt-purple) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--nt-purple) 7%, transparent); }
 .nt-rollup { position: absolute; top: 50%; height: 14px; margin-top: -6px; }
-.nt-rollup > span { position: absolute; inset: 0; background: color-mix(in srgb, var(--nt-state-color) 45%, var(--nim-bg-secondary)); clip-path: polygon(0 0, 100% 0, 100% 100%, calc(100% - 7px) 50%, 7px 50%, 0 100%); }
+.nt-rollup > span { position: absolute; inset: 0; background: color-mix(in srgb, var(--nt-state-color) 45%, var(--nim-bg-secondary)); clip-path: polygon(0 0, 100% 0, 100% 100%, max(50%, calc(100% - 7px)) 50%, min(50%, 7px) 50%, 0 100%); }
 .nt-rollup i { position: absolute; inset: 0 auto 0 0; background: var(--nt-state-color); }
 .nt-dependencies { z-index: 2; }
 .nt-dependency { --nt-link: var(--nt-neutral); }

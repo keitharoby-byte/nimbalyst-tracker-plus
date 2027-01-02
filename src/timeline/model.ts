@@ -216,6 +216,15 @@ export function dayNumber(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? Math.floor(parsed / DAY_MS) : null;
 }
 
+function timelineItemDays(item: TimelineItem): number[] {
+  return [item.startDate, item.dueDate, item.forecastDate, item.inheritedTarget?.date]
+    .map(dayNumber).filter((day): day is number => day !== null);
+}
+
+function timelineRowDays(row: ContainedRow): number[] {
+  return row.releaseFeature ? [] : timelineItemDays(row.item);
+}
+
 interface RowGeometry {
   anchor: Omit<RowAnchor, 'y'>;
   markerLeft: number;
@@ -231,12 +240,9 @@ export function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPer
   const result: (RowGeometry | null)[] = new Array(rows.length).fill(null);
   // Contained rows follow their container, so a reverse pass sees them first.
   for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const { item, childCount, lastIndex } = rows[index]!;
-    const ownDays = [item.startDate, item.dueDate, item.forecastDate].map(dayNumber).filter((day): day is number => day !== null);
-    // A release must have an explicit schedule before it gets a time-grid shape.
-    if (item.primaryType === 'release' && !ownDays.length) continue;
-    const inheritedDay = dayNumber(item.inheritedTarget?.date);
-    const days = inheritedDay === null ? ownDays : [...ownDays, inheritedDay];
+    const row = rows[index]!;
+    const { item, childCount, lastIndex } = row;
+    const days = timelineRowDays(row);
     const isMilestone = item.primaryType === 'milestone';
     const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
     const center = (markerDay - rangeStart + 0.5) * pxPerDay;
@@ -248,13 +254,13 @@ export function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPer
       if (!days.length) continue;
       const left = isMilestone ? center - reach : barLeft;
       const right = isMilestone ? center + reach : barRight;
-      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
+      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: barLeft, rollupRight: barRight, groupLeft: left, groupRight: right };
       continue;
     }
     const contained = result.slice(index + 1, lastIndex + 1).filter((entry) => entry !== null);
     if (!days.length && !contained.length) continue;
     const rollupLeft = Math.min(barLeft, ...contained.map((entry) => entry.rollupLeft));
-    const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
+    const rollupRight = Math.max(barRight, ...contained.map((entry) => entry.rollupRight));
     const hasMarker = isMilestone && days.length > 0;
     result[index] = {
       anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight },
@@ -273,8 +279,14 @@ export function dayToIso(day: number): string {
 }
 
 export function deriveTimelineRange(items: TimelineItem[]): { start: number; end: number } {
-  const dates = items.flatMap((item) => [dayNumber(item.startDate), dayNumber(item.dueDate), dayNumber(item.forecastDate), dayNumber(item.inheritedTarget?.date)])
-    .filter((value): value is number => value !== null);
+  return timelineDateRange(items.flatMap(timelineItemDays));
+}
+
+export function deriveTimelineRowRange(rows: ContainedRow[]): { start: number; end: number } {
+  return timelineDateRange(rows.flatMap(timelineRowDays));
+}
+
+function timelineDateRange(dates: number[]): { start: number; end: number } {
   const today = Math.floor(Date.now() / DAY_MS);
   if (!dates.length) return { start: today - 14, end: today + 84 };
   return { start: Math.min(...dates) - 7, end: Math.max(...dates) + 14 };
