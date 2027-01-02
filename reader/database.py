@@ -4122,16 +4122,23 @@ class NativeTrackerReader:
             progress = max(0, min(100, round(float(progress_raw), 2)))
         owner = fields.get("owner")
         owner_label = self._identity_label(owner)
-        status = self._bounded_string(fields.get("status"), 100)
+        stored_status = fields.get("status")
+        status = self._bounded_string(stored_status, 100)
         workflow = status
-        status_category = getattr(self, "_status_categories", {}).get((primary_type, (status or "").strip().lower()))
+        status_key = (status or "").strip().lower()
+        status_category = getattr(self, "_status_categories", {}).get((primary_type, status_key))
         complete = status_category in {"done", "cancelled"} if status_category else self._is_complete({"workflow": workflow})
-        if primary_type == "founder-item" and (status or "").strip().lower() in {
+        if primary_type == "founder-item" and status_key in {
             "approved", "decided", "answered", "withdrawn", "superseded",
         }:
             complete = True
-        elif not status_category and (status or "").strip().lower() == "canceled":
+        elif not status_category and status_key == "canceled":
             complete = True
+        review_statuses = self._registry.get("rollupPolicy", {}).get("awaitingReviewStatuses", {})
+        awaiting_review = (
+            not complete and isinstance(stored_status, str)
+            and stored_status.strip().lower() in review_statuses.get(primary_type.strip().lower(), ())
+        )
         tags = fields.get("tags")
         is_index = primary_type == "milestone" and (
             fields.get("milestoneKind") == "index" or isinstance(tags, list) and "milestone-index" in tags
@@ -4204,6 +4211,7 @@ class NativeTrackerReader:
             "status": status,
             "isComplete": complete,
             **({"statusCategory": status_category} if status_category else {}),
+            **({"awaitingReview": True} if awaiting_review else {}),
             **({"archived": True} if row["archived"] else {}),
             **({"milestoneKind": "index"} if is_index else {}),
             "priority": self._bounded_string(fields.get("priority"), 100),

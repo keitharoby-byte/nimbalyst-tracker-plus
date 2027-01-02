@@ -469,13 +469,15 @@ export function timelineDisplayRows(
 const ROLLUP_STATES = {
   done: 'done',
   started: 'in progress',
+  review: 'awaiting review',
   unstarted: 'open',
   backlog: 'in backlog',
   cancelled: 'cancelled',
 } as const;
 
-function rollupState(item: TimelineItem): keyof typeof ROLLUP_STATES {
+export function timelineRollupState(item: TimelineItem): keyof typeof ROLLUP_STATES {
   const category = item.statusCategory;
+  if (item.awaitingReview && !isComplete(item) && category !== 'done' && category !== 'cancelled') return 'review';
   if (category && Object.hasOwn(ROLLUP_STATES, category)) return category as keyof typeof ROLLUP_STATES;
   const status = (item.status ?? item.workflow ?? '').trim().toLowerCase();
   if (CANCELLED_WORKFLOWS.has(status)) return 'cancelled';
@@ -483,6 +485,18 @@ function rollupState(item: TimelineItem): keyof typeof ROLLUP_STATES {
   if (status === 'backlog') return 'backlog';
   if (status === 'in-progress') return 'started';
   return 'unstarted';
+}
+
+export function timelineStatusCounts(items: Iterable<TimelineItem>): string {
+  const counts = new Map<keyof typeof ROLLUP_STATES, number>();
+  for (const item of items) {
+    const state = timelineRollupState(item);
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  return (Object.keys(ROLLUP_STATES) as (keyof typeof ROLLUP_STATES)[]).flatMap((state) => {
+    const count = counts.get(state);
+    return count ? [`${count} ${ROLLUP_STATES[state]}`] : [];
+  }).join(', ');
 }
 
 export function timelineRollupLabels(rows: ContainedRow[], unfilteredRows: ContainedRow[]): Map<string, string> {
@@ -495,17 +509,8 @@ export function timelineRollupLabels(rows: ContainedRow[], unfilteredRows: Conta
     const all = unfilteredIndex === undefined ? new Map(shown) : timelineDescendants(unfilteredRows, unfilteredIndex);
     for (const [id, item] of shown) all.set(id, item);
     if (!all.size) return;
-    const counts = new Map<keyof typeof ROLLUP_STATES, number>();
-    for (const item of all.values()) {
-      const state = rollupState(item);
-      counts.set(state, (counts.get(state) ?? 0) + 1);
-    }
-    const states = (Object.keys(ROLLUP_STATES) as (keyof typeof ROLLUP_STATES)[]).flatMap((state) => {
-      const count = counts.get(state);
-      return count ? [`${count} ${ROLLUP_STATES[state]}`] : [];
-    });
     const hidden = all.size - shown.size;
-    labels.set(key, `${all.size} ${all.size === 1 ? 'item' : 'items'} · ${states.join(', ')}${hidden ? ` · ${hidden} hidden by filters` : ''}`);
+    labels.set(key, `${all.size} ${all.size === 1 ? 'item' : 'items'} · ${timelineStatusCounts(all.values())}${hidden ? ` · ${hidden} hidden by filters` : ''}`);
   });
   return labels;
 }
@@ -810,6 +815,7 @@ function parseItem(raw: unknown): TimelineItem | null {
     workflow: legacyBlocked || legacyAtRisk ? 'in-progress' : workflow,
     status: stringValue(raw.status),
     statusCategory: stringValue(raw.statusCategory),
+    ...(raw.awaitingReview === true ? { awaitingReview: true } : {}),
     isComplete: typeof raw.isComplete === 'boolean' ? raw.isComplete : undefined,
     archived: raw.archived === true,
     milestoneKind: raw.milestoneKind === 'index' ? 'index' : undefined,

@@ -469,6 +469,18 @@ def _read_rollup_policy(raw: Any) -> tuple[dict[str, Any], list[str]]:
             policy[key] = value.strip()
         elif key == "noReleaseReasonField" and isinstance(value, str) and FIELD_NAME.fullmatch(value):
             policy[key] = value
+        elif key == "awaitingReviewStatuses" and isinstance(value, dict) and len(value) <= 64:
+            mapping = {}
+            for index, (name, statuses) in enumerate(value.items()):
+                if (not 1 <= len(name.strip()) <= 100 or not isinstance(statuses, list)
+                        or not 1 <= len(statuses) <= 50
+                        or not all(isinstance(status, str) and 1 <= len(status.strip()) <= 100 for status in statuses)):
+                    errors.append(f"rollupPolicy.awaitingReviewStatuses entry {index + 1} is invalid and was ignored.")
+                    continue
+                tracker_type = name.strip().lower()
+                values = mapping.setdefault(tracker_type, set())
+                values.update(status.strip().lower() for status in statuses)
+            policy[key] = {name: sorted(statuses) for name, statuses in mapping.items()}
         elif key == "directWorkMilestones" and isinstance(value, list) and len(value) <= 100:
             refs = []
             for index, ref in enumerate(value):

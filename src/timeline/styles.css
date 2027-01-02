@@ -380,6 +380,7 @@
   .nt-printout .nt-reports { display: block; height: auto; overflow: visible; }
   .nt-printout .nt-main.has-details .nt-workspace { border: 0; }
   .nt-printout .nt-toolbar { min-height: 44px; padding: 0; }
+  .nt-printout .nt-subtitle { display: block; }
   .nt-printout .nt-metrics { flex-wrap: wrap; padding: 4px 0; }
   .nt-printout .nt-watermark, .nt-printout .nt-reports { padding-inline: 0; }
   .nt-printout .nt-state-legend { flex-wrap: wrap; height: auto; }
@@ -388,8 +389,25 @@
   .nt-printout .nt-state-legend { position: static; }
   .nt-printout .nt-row-label, .nt-printout .nt-time-header { position: relative; }
   .nt-printout .nt-time-header { top: auto; }
-  .nt-printout .nt-timeline-table, .nt-printout .nt-graph { zoom: var(--nt-print-scale, 1); }
-  .nt-printout .nt-timeline-header, .nt-printout .nt-row-label, .nt-printout .nt-grid-row,
+  .nt-printout.nt-print-release-start { break-before: page; }
+  .nt-print-section-heading { margin: 8px 0 4px; font-size: 13px; break-after: avoid; }
+  .nt-printout .nt-print-table, .nt-printout .nt-graph { zoom: var(--nt-print-scale, 1); }
+  .nt-print-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  .nt-print-table thead { display: table-header-group; break-inside: avoid; }
+  .nt-print-table tr { break-inside: avoid; }
+  .nt-print-table th, .nt-print-table td { padding: 0; vertical-align: middle; }
+  .nt-printout .nt-timeline-scroll .nt-print-table .nt-row-label { height: auto; min-height: var(--nt-print-row-height); padding-block: 4px; }
+  .nt-print-table .nt-row-copy strong, .nt-print-table .nt-row-copy small {
+    overflow: visible; white-space: normal; text-overflow: clip; overflow-wrap: anywhere;
+  }
+  .nt-print-table .nt-hidden-links { display: none; }
+  .nt-print-grid-cell { position: relative; overflow: hidden; border-bottom: 1px solid var(--nim-border); }
+  .nt-print-grid-cell .nt-grid-row { border: 0; }
+  .nt-print-grid-cell .nt-print-box { top: 0; bottom: 0; border-block-width: 0; border-radius: 0; }
+  .nt-print-grid-cell .nt-print-box-start { top: 2px; border-top-width: 1px; border-start-start-radius: 8px; border-start-end-radius: 8px; }
+  .nt-print-grid-cell .nt-print-box-end { bottom: 2px; border-bottom-width: 1px; border-end-start-radius: 8px; border-end-end-radius: 8px; }
+  .nt-print-grid-cell .nt-print-connector-slice { inset: 0; width: 100%; height: 100%; }
+  .nt-print-definitions { position: absolute; }
   .nt-printout .nt-report-card, .nt-printout .nt-analysis-card, .nt-printout .nt-graph { break-inside: avoid; }
   .nt-printout .nt-print-error { display: none; }
 }

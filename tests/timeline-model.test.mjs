@@ -18,6 +18,7 @@ import {
   timelineReleaseRows,
   timelineDisplayRows,
   timelineRollupLabels,
+  timelineStatusCounts,
   openTimelinePredecessors,
   releaseFilterOptions,
   timelineGeometry,
@@ -131,6 +132,25 @@ test('release feature counts use native status categories and deduplicate descen
   assert.equal(labels.get(leftFeature.key), '2 items · 1 done, 1 open · 1 hidden by filters');
   assert.equal(labels.get(rightFeature.key), '1 item · 1 in progress');
   assert.equal(labels.get('a'), '3 items · 1 done, 2 open · 1 hidden by filters');
+});
+
+test('timeline counts keep configured review work separate and honor terminal categories', () => {
+  const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [
+      { id: 'building', statusCategory: 'started', status: 'building' },
+      { id: 'checking', statusCategory: 'started', status: 'ready-for-check', awaitingReview: true },
+      { id: 'unmapped', statusCategory: 'started', status: 'ready-for-check' },
+      { id: 'finished', statusCategory: 'done', awaitingReview: true },
+      { id: 'stopped', statusCategory: 'cancelled', awaitingReview: true },
+    ].map((item) => ({ title: item.id, primaryType: 'task', ...item })),
+  } }));
+  assert.equal(timelineStatusCounts(snapshot.items), '1 done, 2 in progress, 1 awaiting review, 1 cancelled');
+  const rows = [{ item: { id: 'group' }, childCount: 5, lastIndex: 5 },
+    ...snapshot.items.map((item, index) => ({ item, childCount: 0, lastIndex: index + 1 }))];
+  const visible = [{ ...rows[0], childCount: 4, lastIndex: 4 },
+    ...rows.filter(({ item }) => item.id !== 'checking').slice(1).map((row, index) => ({ ...row, lastIndex: index + 1 }))];
+  assert.equal(timelineRollupLabels(visible, rows).get('group'),
+    '5 items · 1 done, 2 in progress, 1 awaiting review, 1 cancelled · 1 hidden by filters');
 });
 
 test('open predecessors for collapsed rows are deduplicated and exclude internal or cleared dependencies', () => {

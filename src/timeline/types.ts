@@ -38,6 +38,7 @@ export interface TimelineItem {
   workflow?: string | null;
   status?: string | null;
   statusCategory?: string | null;
+  awaitingReview?: boolean;
   isComplete?: boolean;
   archived?: boolean;
   milestoneKind?: 'index';
