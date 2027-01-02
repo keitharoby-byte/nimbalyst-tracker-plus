@@ -930,7 +930,8 @@ validation** action uses the same audit and refreshes on desktop tracker changes
   lists the release once with its open-work count. Other checks still apply.
 - Put a reason in the optional text field `noReleaseReason` to record deliberate
   release deferral. Validation shows these rows as recorded exceptions, with
-  their reasons. Add this field to the tracker types that need it, or map an
+  their reasons. An open task with no release and a reason also needs no feature.
+  Add this field to the tracker types that need it, or map an
   existing text field with `noReleaseReasonField`. A blank reason leaves the
   normal placement rules in effect. Multiple releases still raise an error.
 - Uses each tracker's status categories where defined, with the registry's

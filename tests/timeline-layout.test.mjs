@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { arrowHead, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, releaseTimelineTree, roundedPath, timelineSummaryRows, visibleContainedRows } from '../src/timeline/layout.ts';
+import { arrowHead, containedRows, containmentParentIds, dependencyRoute, featureContributionParentIds, featureContributorCounts, graphRoute, releaseTimelineTree, roundedPath, timelineConnectorIndices, timelineSummaryRows, visibleContainedRows } from '../src/timeline/layout.ts';
 
 const item = (id, primaryType = 'task') => ({ id, primaryType, title: id });
 const edge = (sourceId, relationshipType, targetId, extra = {}) => ({
@@ -262,4 +262,15 @@ test('path helpers emit finite SVG data', () => {
   const points = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 2 }, { x: 30, y: 2 }];
   assert.match(roundedPath(points), /^M 0 0 L 6 0 Q 10 0 10 1 /);
   assert.equal(arrowHead(points, 5), 'M 30 2 L 25 5 L 25 -1 Z');
+});
+
+test('collapsing a group removes both its own and its children’s connector endpoints', () => {
+  const rows = containedRows([item('group'), item('child'), item('outside')],
+    new Map([['child', 'group']]));
+  const getEndpoints = (collapsedIds) => {
+    const visible = visibleContainedRows(rows, new Set(collapsedIds));
+    return [...timelineConnectorIndices(visible, visible.map(() => ({}))).keys()];
+  };
+  assert.deepEqual(getEndpoints(['group']), ['outside']);
+  assert.deepEqual(getEndpoints([]), ['group', 'child', 'outside']);
 });

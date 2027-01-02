@@ -74,7 +74,6 @@
 .nt-shell .nt-state-legend .nt-boundary-key { background: var(--nt-info); }
 .nt-row-label.nt-boundary { background: color-mix(in srgb, var(--nt-info) 9%, var(--nim-bg)); }
 .nt-row-label.nt-boundary:hover, .nt-row-label.nt-boundary.selected { background: color-mix(in srgb, var(--nt-info) 12%, var(--nim-bg-hover)); }
-.nt-contributor-badge { flex: none; padding: 2px 5px; border-radius: 4px; color: var(--nim-text); background: var(--nim-bg-tertiary); font-size: 9px; white-space: nowrap; }
 .nt-print-error { padding: 6px 18px; color: var(--nt-late); }
 .nt-metric { display: flex; align-items: baseline; gap: 5px; padding: 5px 9px; border-radius: 8px; background: var(--nim-bg-tertiary); }
 .nt-metric strong { font-size: 14px; }
@@ -136,6 +135,7 @@
 .nt-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .nt-row-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .nt-row-copy small { color: var(--nim-text-muted); font-size: 9px; }
+.nt-rollup-count { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nt-type-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--nt-state-color, var(--nt-neutral)); }
 .workflow-planned, .workflow-to-do, .workflow-unset { --nt-state-color: var(--nt-neutral); }
 .workflow-in-progress { --nt-state-color: var(--nt-info); }
@@ -163,7 +163,7 @@
 .nt-timeline-scroll.compact .nt-row-label { --nt-label-inset: 10px; height: 34px; }
 .nt-timeline-scroll.compact .nt-row-select { gap: 7px; }
 .nt-timeline-scroll.compact .nt-row-copy strong { font-size: 11px; }
-.nt-timeline-scroll.compact .nt-row-copy small:not(.nt-context-label),
+.nt-timeline-scroll.compact .nt-row-copy small:not(.nt-context-label, .nt-rollup-count),
 .nt-timeline-scroll.compact .nt-critical-badge { display: none; }
 .nt-context-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nt-timeline-scroll.compact .nt-type-dot { width: 6px; height: 6px; }
@@ -319,8 +319,13 @@
 .nt-pull-request strong { color: var(--nim-text); }
 .nt-pull-request a { width: fit-content; color: var(--nim-text); text-decoration: underline; text-decoration-color: var(--nim-link, var(--nim-primary)); text-decoration-thickness: 2px; text-underline-offset: 2px; font-size: 10px; font-weight: 700; }
 .nt-pull-request small { color: var(--nim-text-muted); font-size: 9px; line-height: 1.4; }
-.nt-reason-list, .nt-relationship-list { margin-top: 16px; }
-.nt-reason-list h3, .nt-relationship-list h3 { margin: 0 0 6px; color: var(--nim-text-muted); font-size: 9px; text-transform: uppercase; letter-spacing: .05em; }
+.nt-reason-list, .nt-relationship-list, .nt-other-relationships { margin-top: 16px; }
+.nt-reason-list h3, .nt-relationship-list h3, .nt-other-relationships summary { margin: 0 0 6px; color: var(--nim-text-muted); font-size: 9px; text-transform: uppercase; letter-spacing: .05em; }
+.nt-other-relationships summary { cursor: pointer; }
+.nt-other-relationships .nt-relationship-list { margin-top: 4px; }
+.nt-relationship-list p { margin: 0; color: var(--nim-text-muted); font-size: 10px; }
+.nt-open-predecessors { margin-top: 10px; }
+.nt-open-predecessors button small { font-size: 10px; }
 .nt-reason-list ul { margin: 0; padding-left: 17px; color: var(--nim-text-muted); font-size: 10px; }
 .nt-reason-list li { margin: 4px 0; }
 .nt-relationship-list button { width: 100%; display: flex; align-items: center; gap: 8px; margin: 4px 0; padding: 7px; color: var(--nim-text); border: 1px solid transparent; border-radius: 8px; background: var(--nim-bg); text-align: left; cursor: pointer; }

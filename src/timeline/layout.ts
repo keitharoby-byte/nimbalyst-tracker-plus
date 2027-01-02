@@ -360,6 +360,32 @@ export function visibleContainedRows(rows: ContainedRow[], collapsedIds: Readonl
   return visible.map((entry) => ({ ...entry, lastVisibleIndex: visibleIndexBySource[entry.row.lastIndex]! }));
 }
 
+/** Use the row identity so repeated feature branches keep their own members. */
+export function timelineDescendants(rows: ContainedRow[], index: number): Map<string, TimelineItem> {
+  const row = rows[index];
+  const descendants = new Map<string, TimelineItem>();
+  if (!row) return descendants;
+  for (let childIndex = index + 1; childIndex <= row.lastIndex; childIndex += 1) {
+    const item = rows[childIndex]!.item;
+    if (item.id !== row.item.id) descendants.set(item.id, item);
+  }
+  return descendants;
+}
+
+/** A collapsed branch has no connector endpoint, even when its own bar is visible. */
+export function timelineConnectorIndices(
+  visible: ReturnType<typeof visibleContainedRows>, geometry: readonly unknown[],
+): Map<string, number[]> {
+  const indices = new Map<string, number[]>();
+  visible.forEach(({ row, collapsed }, index) => {
+    if (collapsed || !geometry[index]) return;
+    const matches = indices.get(row.item.id) ?? [];
+    matches.push(index);
+    indices.set(row.item.id, matches);
+  });
+  return indices;
+}
+
 /** Horizontal extent of one drawn row, plus its vertical center. */
 export interface RowAnchor { left: number; right: number; y: number }
 

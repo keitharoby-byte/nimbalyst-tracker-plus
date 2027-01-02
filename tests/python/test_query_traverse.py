@@ -917,7 +917,57 @@ class QueryTraverseTests(unittest.TestCase):
             all_findings.extend(page["findings"])
         self.assertTrue(set(configuration).issubset({finding["code"] for finding in all_findings}))
         exception = next(finding for finding in all_findings if finding["code"] == "rollup-no-release-exception")
-        self.assertEqual((exception["severity"], exception["message"]), ("info", "No release by design: Timing is undecided."))
+        self.assertEqual((exception["severity"], exception["message"]), ("info", "No release or feature by design: Timing is undecided."))
+
+    def test_no_release_reason_only_waives_feature_for_tasks_without_a_release(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            entries = [
+                ("release", "release", {"dueDate": "2099-03-15", "product": "Sample"}),
+                ("waived", "task", {"noReleaseReason": "  Maintain fixtures.  "}),
+                ("missing", "task", {}),
+                ("empty", "task", {"noReleaseReason": ""}),
+                ("blank", "task", {"noReleaseReason": "  "}),
+                ("scheduled", "task", {"noReleaseReason": "A reason", "collection": "release", "product": "Sample"}),
+                ("release-ops", "task", {"collection": "release", "tags": ["release-work"], "product": "Sample"}),
+                ("bug", "bug", {"noReleaseReason": "A reason"}),
+                ("gap", "gap", {"noReleaseReason": "A reason"}),
+                ("surface", "surface-gap", {"noReleaseReason": "A reason"}),
+                ("custom", "task", {"placementReason": "Maintain fixtures."}),
+            ]
+            for item_id, item_type, fields in entries:
+                self._insert(connection, item_id, None, item_type, {"status": "open", **fields})
+            connection.commit()
+
+        params = {"workspacePath": self.workspace, "asOf": "2099-02-01", "limit": 200}
+        audit = self.reader.validate_rollups(params)
+        by_id = {}
+        for row in audit["findings"]:
+            by_id.setdefault(row["itemIds"][0], []).append((row["severity"], row["code"]))
+        missing_feature = ("error", "rollup-feature-missing")
+        missing_release = ("error", "rollup-release-count")
+        exception = ("info", "rollup-no-release-exception")
+        self.assertEqual(by_id["waived"], [exception])
+        for item_id in ("missing", "empty", "blank", "custom"):
+            self.assertEqual(by_id[item_id], [missing_feature, missing_release])
+        self.assertEqual(by_id["scheduled"], [missing_feature])
+        self.assertNotIn("release-ops", by_id)
+        for item_id in ("bug", "gap", "surface"):
+            self.assertEqual(by_id[item_id], [missing_feature, exception])
+        self.assertEqual(audit["errorCount"], 12)
+        self.assertEqual(audit["exceptionCount"], 4)
+        self.assertEqual(audit["warningCount"], 0)
+        self.assertEqual(audit["state"], "fail")
+        by_work = {row["itemIds"][0]: row["message"] for row in audit["findings"] if row["severity"] == "info"}
+        self.assertEqual(by_work["waived"], "No release or feature by design: Maintain fixtures.")
+        self.assertEqual(by_work["bug"], "No release by design: A reason")
+
+        self._write_registry_override({"rollupPolicy": {"noReleaseReasonField": "placementReason"}})
+        audit = self.reader.validate_rollups(params)
+        custom = [row for row in audit["findings"] if row["itemIds"] == ["custom"]]
+        self.assertEqual([(row["severity"], row["code"], row["message"]) for row in custom], [
+            ("info", "rollup-no-release-exception", "No release or feature by design: Maintain fixtures."),
+        ])
 
     def test_recorded_exceptions_leave_live_audit_and_milestone_report_passing(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
