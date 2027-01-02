@@ -100,14 +100,18 @@ def audit_rollups(items, edges, fields_by_id, indexed_membership, as_of, policy)
         direct_parents = collections[work_id]
         in_release_directly = any(by_id[parent]["primaryType"] == "release" for parent in direct_parents)
         release_work = any(tag.strip().casefold() == release_work_tag for tag in work.get("tags", []))
-        if not features and not (release_work and in_release_directly):
-            finding("rollup-feature-missing", "Open work needs an active contributes-to link to a feature.", [work_id])
         releases = sorted(releases_above(direct_parents, collections, by_id)
                           or releases_above(features, collections, by_id))
+        raw_reason = fields.get(no_release_field)
+        reason = raw_reason.strip()[:500] if isinstance(raw_reason, str) else ""
+        no_release = not releases and bool(reason)
+        needs_no_feature = no_release and work["primaryType"] == "task"
+        if not features and not needs_no_feature and not (release_work and in_release_directly):
+            finding("rollup-feature-missing", "Open work needs an active contributes-to link to a feature.", [work_id])
         keeps_own_date = any(tag.strip().casefold() == own_date_tag for tag in work.get("tags", []))
-        reason = fields.get(no_release_field)
-        if not releases and isinstance(reason, str) and reason.strip():
-            finding(NO_RELEASE_EXCEPTION, f"No release by design: {reason.strip()[:500]}", [work_id], "info")
+        if no_release:
+            exception = "No release or feature by design" if needs_no_feature else "No release by design"
+            finding(NO_RELEASE_EXCEPTION, f"{exception}: {reason}", [work_id], "info")
         elif len(releases) != 1 and (releases or not direct_parents.intersection(allowed_milestones)):
             message = f"Open work needs exactly one release. Found {len(releases)}."
             if not releases and no_release_field in fields:

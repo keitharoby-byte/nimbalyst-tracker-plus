@@ -13,7 +13,13 @@ import {
   itemMatchesFilters,
   timelineRowRelationships,
   timelineScopeSelection,
+  timelineItemInScope,
+  timelineReleaseRows,
+  timelineDisplayRows,
+  timelineRollupLabels,
+  openTimelinePredecessors,
   releaseFilterOptions,
+  timelineGeometry,
   milestoneSummaries,
   parseTimelineDocument,
   pullRequestReference,
@@ -61,6 +67,87 @@ test('a release filter keeps a shared feature without pulling in another release
   assert.deepEqual([...timelineScopeSelection(snapshot, { releases: ['a'] }).memberIds].sort(), ['a-task', 'feature']);
 });
 
+test('timeline release rows exclude cross-release dependencies in both directions', () => {
+  const { snapshot, view } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [['a', 'release'], ['b', 'release'], ['feature', 'feature'], ['a-first', 'task'], ['a-second', 'task'],
+      ['b-predecessor', 'task'], ['b-successor', 'task']]
+      .map(([id, primaryType]) => ({ id, primaryType, title: id, durationDays: id.startsWith('b-') ? 15 : 2 })),
+    relationships: [
+      ['feature', 'b', 'in-collection'], ['a-first', 'a', 'in-collection'], ['a-second', 'a', 'in-collection'],
+      ['b-predecessor', 'b', 'in-collection'], ['b-successor', 'b', 'in-collection'],
+      ['a-first', 'feature', 'contributes-to'], ['b-predecessor', 'feature', 'contributes-to'],
+      ['a-first', 'b-predecessor', 'depends-on'], ['b-successor', 'a-first', 'depends-on'],
+      ['a-second', 'a-first', 'depends-on'],
+    ].map(([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active', hardness: 'hard-serial' })),
+  } }));
+  const scope = timelineScopeSelection(snapshot, { releases: ['a'] });
+  assert.deepEqual([...scope.boundaryIds].sort(), ['b-predecessor', 'b-successor']);
+  const members = snapshot.items.filter((item) => timelineItemInScope(item, scope));
+  const displayed = timelineReleaseRows(members, snapshot.items, snapshot.relationships, true);
+  assert.deepEqual(displayed.map((item) => item.id), ['a', 'a-first', 'a-second', 'feature']);
+  const rows = timelineDisplayRows(displayed, snapshot, { ...view, summaryRows: true, featureSummaryRows: true });
+  assert.deepEqual(rows.map(({ item, depth }) => [item.id, depth]), [['a', 0], ['a-second', 1], ['feature', 1], ['a-first', 2]]);
+  const path = calculateCriticalPath(displayed, snapshot.relationships, new Set(['a', 'feature']));
+  assert.deepEqual(path.summary.itemIds.sort(), ['a-first', 'a-second']);
+  assert.equal(path.summary.durationDays, 4);
+  const missing = timelineScopeSelection(snapshot, { releases: ['missing'] });
+  assert.ok(snapshot.items.every((item) => !timelineItemInScope(item, missing)));
+});
+
+test('hidden-link counts exclude active parent-child links', () => {
+  const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [['parent', 'feature'], ['child', 'task'], ['other', 'task']]
+      .map(([id, primaryType]) => ({ id, title: id, primaryType })),
+    relationships: [
+      { id: 'collection', sourceId: 'child', targetId: 'parent', relationshipType: 'in-collection', state: 'active' },
+      { id: 'contribution', sourceId: 'child', targetId: 'parent', relationshipType: 'contributes-to', state: 'active' },
+      { id: 'dependency', sourceId: 'other', targetId: 'parent', relationshipType: 'depends-on', state: 'active' },
+    ],
+  } }));
+  const { links } = timelineRowRelationships(snapshot.items, snapshot.relationships, new Set(['parent']));
+  assert.deepEqual(links.get('parent').map(({ edge }) => edge.id), ['dependency']);
+});
+
+test('release feature counts use native status categories and deduplicate descendant rows', () => {
+  const { snapshot, view } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
+    items: [
+      { id: 'a', primaryType: 'release' }, { id: 'b', primaryType: 'release' }, { id: 'feature', primaryType: 'feature' },
+      { id: 'a-open', primaryType: 'task', status: 'ready', statusCategory: 'unstarted' },
+      { id: 'a-closed', primaryType: 'task', status: 'verified', statusCategory: 'done' },
+      { id: 'b-started', primaryType: 'task', status: 'checking', statusCategory: 'started' },
+    ].map((item) => ({ title: item.id, ...item })),
+    relationships: [
+      ['a-open', 'a', 'in-collection'], ['a-open', 'feature', 'contributes-to'], ['feature', 'a', 'in-collection'],
+      ['a-closed', 'a', 'in-collection'], ['a-closed', 'feature', 'contributes-to'], ['feature', 'b', 'in-collection'],
+      ['b-started', 'b', 'in-collection'], ['b-started', 'feature', 'contributes-to'],
+    ].map(([sourceId, targetId, relationshipType]) => ({ sourceId, targetId, relationshipType, state: 'active' })),
+  } }));
+  const build = (items) => timelineDisplayRows(items, snapshot, { ...view, summaryRows: true, featureSummaryRows: true });
+  const all = build(snapshot.items);
+  const visible = build(snapshot.items.filter((item) => item.id !== 'a-closed'));
+  const labels = timelineRollupLabels(visible, all);
+  const [leftFeature, rightFeature] = visible.filter((row) => row.item.id === 'feature');
+  assert.equal(labels.get(leftFeature.key), '2 items · 1 done, 1 open · 1 hidden by filters');
+  assert.equal(labels.get(rightFeature.key), '1 item · 1 in progress');
+  assert.equal(labels.get('a'), '3 items · 1 done, 2 open · 1 hidden by filters');
+});
+
+test('open predecessors for collapsed rows are deduplicated and exclude internal or cleared dependencies', () => {
+  const records = ['parent', 'child-a', 'child-b', 'external', 'complete', 'cleared', 'no-blockers'];
+  const items = new Map(records.map((id) => [id, { id, title: id, isComplete: id === 'complete' }]));
+  const edge = (sourceId, targetId, state = 'active') => ({ sourceId, targetId, relationshipType: 'depends-on', state });
+  const relationships = [
+    edge('child-a', 'child-b'), edge('child-a', 'external'), edge('child-b', 'external', 'blocked'),
+    edge('child-a', 'complete'), edge('child-b', 'cleared', 'cleared'), edge('external', 'child-b'),
+  ];
+  const descendants = new Map(['child-a', 'child-b'].map((id) => [id, items.get(id)]));
+  const blockers = openTimelinePredecessors('parent', relationships, items, descendants);
+  assert.deepEqual(blockers.map(({ item, blocks }) => [item.id, ...blocks.map((row) => row.id)]),
+    [['external', 'child-a', 'child-b']]);
+  assert.deepEqual(openTimelinePredecessors('no-blockers', relationships, items), []);
+  assert.deepEqual(openTimelinePredecessors('child-b', relationships, items).map(({ item }) => item.id), ['external']);
+});
+
 test('work linked to multiple features in one undated release still belongs to that release', () => {
   const { snapshot } = parseTimelineDocument(JSON.stringify({ version: 2, snapshot: {
     items: [['release', 'release'], ['first', 'feature'], ['second', 'feature'], ['work', 'task']]
@@ -87,6 +174,26 @@ test('release sorting persists and places missing dates after dated releases', (
   assert.deepEqual(sorted('name'), ['alpha', 'bravo', 'charlie']);
   assert.deepEqual(sorted('start'), ['charlie', 'bravo', 'alpha']);
   assert.deepEqual(sorted(view.releaseSort), ['charlie', 'bravo', 'alpha']);
+});
+
+test('undated release summaries have no geometry and their dated children keep theirs', () => {
+  const rangeStart = Date.parse('2030-01-01') / 86_400_000;
+  const row = (item, index, childCount = 0) => ({ item, childCount, lastIndex: index + childCount });
+  const child = { primaryType: 'task', startDate: '2030-01-04', dueDate: '2030-01-07' };
+  const undated = { primaryType: 'release', inheritedTarget: { date: '2030-01-03' } };
+  const geometry = timelineGeometry([
+    row({ primaryType: 'release' }, 0, 1), row(child, 1),
+    row({ primaryType: 'release', dueDate: '2030-01-06' }, 2, 1), row(child, 3),
+    row(undated, 4, 1), row(child, 5),
+  ], rangeStart, 10, 8);
+  assert.equal(geometry[0], null);
+  assert.equal(geometry[4], null);
+  assert.deepEqual([geometry[1].rollupLeft, geometry[1].rollupRight], [30, 70]);
+  assert.deepEqual([geometry[2].rollupLeft, geometry[2].rollupRight], [30, 70]);
+  for (const primaryType of ['feature', 'milestone', 'launch']) {
+    const [summary] = timelineGeometry([row({ primaryType }, 0, 1), row(child, 1)], rangeStart, 10, 8);
+    assert.deepEqual([summary.rollupLeft, summary.rollupRight], [30, 70]);
+  }
 });
 
 test('blocked-only filters execution independently of schedule health', () => {

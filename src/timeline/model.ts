@@ -1,4 +1,5 @@
-import { clampTimelineLabelWidth, compareReleases, featureContributionParentIds, timelineReleaseMembership } from './layout.ts';
+import { clampTimelineLabelWidth, compareReleases, containedRows, featureContributionParentIds, hasTimelineDates, releaseTimelineTree, timelineDescendants, timelineReleaseMembership, timelineSummaryRows } from './layout.ts';
+import type { ContainedRow, RowAnchor } from './layout.ts';
 import type {
   CompletionState,
   CriticalPathSummary,
@@ -215,6 +216,58 @@ export function dayNumber(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? Math.floor(parsed / DAY_MS) : null;
 }
 
+interface RowGeometry {
+  anchor: Omit<RowAnchor, 'y'>;
+  markerLeft: number;
+  /** Own dates plus everything contained, in pixels. */
+  rollupLeft: number;
+  rollupRight: number;
+  /** The roll-up plus any marker that overhangs it. */
+  groupLeft: number;
+  groupRight: number;
+}
+
+export function timelineGeometry(rows: ContainedRow[], rangeStart: number, pxPerDay: number, markerSize: number): (RowGeometry | null)[] {
+  const result: (RowGeometry | null)[] = new Array(rows.length).fill(null);
+  // Contained rows follow their container, so a reverse pass sees them first.
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const { item, childCount, lastIndex } = rows[index]!;
+    const ownDays = [item.startDate, item.dueDate, item.forecastDate].map(dayNumber).filter((day): day is number => day !== null);
+    // A release must have an explicit schedule before it gets a time-grid shape.
+    if (item.primaryType === 'release' && !ownDays.length) continue;
+    const inheritedDay = dayNumber(item.inheritedTarget?.date);
+    const days = inheritedDay === null ? ownDays : [...ownDays, inheritedDay];
+    const isMilestone = item.primaryType === 'milestone';
+    const markerDay = dayNumber(item.dueDate) ?? dayNumber(item.forecastDate) ?? dayNumber(item.startDate) ?? rangeStart;
+    const center = (markerDay - rangeStart + 0.5) * pxPerDay;
+    const markerLeft = center - markerSize / 2;
+    const reach = markerSize * 0.75 + 2;
+    const barLeft = days.length ? (Math.min(...days) - rangeStart) * pxPerDay : Infinity;
+    const barRight = days.length ? (Math.max(...days) - rangeStart + 1) * pxPerDay : -Infinity;
+    if (!childCount) {
+      if (!days.length) continue;
+      const left = isMilestone ? center - reach : barLeft;
+      const right = isMilestone ? center + reach : barRight;
+      result[index] = { anchor: { left, right }, markerLeft, rollupLeft: left, rollupRight: right, groupLeft: left, groupRight: right };
+      continue;
+    }
+    const contained = result.slice(index + 1, lastIndex + 1).filter((entry) => entry !== null);
+    if (!days.length && !contained.length) continue;
+    const rollupLeft = Math.min(barLeft, ...contained.map((entry) => entry.rollupLeft));
+    const rollupRight = Math.max(barRight, rollupLeft + 14, ...contained.map((entry) => entry.rollupRight));
+    const hasMarker = isMilestone && days.length > 0;
+    result[index] = {
+      anchor: { left: rollupLeft, right: hasMarker ? center + reach : rollupRight },
+      markerLeft,
+      rollupLeft,
+      rollupRight,
+      groupLeft: Math.min(rollupLeft, hasMarker ? center - reach : rollupLeft, ...contained.map((entry) => entry.groupLeft)),
+      groupRight: Math.max(rollupRight, hasMarker ? center + reach : rollupRight, ...contained.map((entry) => entry.groupRight)),
+    };
+  }
+  return result;
+}
+
 export function dayToIso(day: number): string {
   return new Date(day * DAY_MS).toISOString().slice(0, 10);
 }
@@ -253,7 +306,12 @@ export function timelineRowRelationships(items: TimelineItem[], relationships: T
   const itemsById = new Map(items.map((item) => [item.id, item]));
   const links = new Map<string, RowRelationship[]>();
   const markers = new Map<string, TimelineItem[]>();
+  const featureParents = featureContributionParentIds(items, relationships);
   for (const edge of relationships) {
+    const containment = ['in-collection', 'has-item', 'part-of-launch'].includes(edge.relationshipType)
+      || (edge.relationshipType === 'contributes-to'
+        && (edge.primaryContribution || featureParents.get(edge.sourceId) === edge.targetId));
+    if (containment && edge.state === 'active') continue;
     for (const inverse of [false, true]) {
       const rowId = inverse ? edge.targetId : edge.sourceId;
       const hiddenId = inverse ? edge.sourceId : edge.targetId;
@@ -282,7 +340,7 @@ export function releaseFilterOptions(items: TimelineItem[], completionStates: re
 export function timelineScopeSelection(
   snapshot: TimelineSnapshot,
   { releases, release, launch, completionStates = ['active', 'complete'] }: Partial<Pick<TimelineDocument['filters'], 'releases' | 'release' | 'launch' | 'completionStates'>>,
-): { itemIds: Set<string>; memberIds: Set<string>; boundaryIds: Set<string>; roots: TimelineItem[] } {
+): { itemIds: Set<string>; memberIds: Set<string>; boundaryIds: Set<string>; roots: TimelineItem[]; releaseFiltered: boolean } {
   const ids = new Set(snapshot.items.map((item) => item.id));
   const memberIds = new Set<string>();
   const boundaryIds = new Set<string>();
@@ -293,7 +351,8 @@ export function timelineScopeSelection(
     const legacy = snapshot.items.find((item) => item.primaryType === 'launch' && [item.id, item.issueKey, item.launchKey].includes(launch));
     if (legacy) roots.push(legacy);
   }
-  if (!roots.length) return { itemIds: ids, memberIds, boundaryIds, roots };
+  const releaseFiltered = Boolean(releases?.length || release || roots[0]?.primaryType === 'release');
+  if (!roots.length) return { itemIds: ids, memberIds, boundaryIds, roots, releaseFiltered };
 
   const legacyLaunch = roots.find((item) => item.primaryType === 'launch');
   const releaseIds = new Set(roots.map((root) => root.id));
@@ -331,7 +390,7 @@ export function timelineScopeSelection(
   }
   while (pending.length) {
     for (const child of children.get(pending.pop()!) ?? []) {
-      if (scopeIds.has(child)) continue;
+      if (scopeIds.has(child) || (!legacyLaunch && itemTypes.get(child) === 'release')) continue;
       const releases = placement?.work.get(child);
       if (releases?.length && !releases.some((id) => releaseIds.has(id))) continue;
       scopeIds.add(child);
@@ -350,7 +409,113 @@ export function timelineScopeSelection(
     if (scopeIds.has(edge.sourceId) && !scopeIds.has(edge.targetId)) boundaryIds.add(edge.targetId);
     if (scopeIds.has(edge.targetId) && !scopeIds.has(edge.sourceId)) boundaryIds.add(edge.sourceId);
   }
-  return { itemIds: new Set([...scopeIds, ...boundaryIds]), memberIds, boundaryIds, roots };
+  return { itemIds: new Set([...scopeIds, ...boundaryIds]), memberIds, boundaryIds, roots, releaseFiltered };
+}
+
+/** Release dependencies remain available to the graph and details, outside the timeline rows. */
+export function timelineItemInScope(item: TimelineItem, scope: ReturnType<typeof timelineScopeSelection>) {
+  return scope.releaseFiltered
+    ? (item.primaryType === 'release' ? scope.roots.some((root) => root.id === item.id) : scope.memberIds.has(item.id))
+    : scope.itemIds.has(item.id);
+}
+
+export function timelineReleaseRows(
+  items: TimelineItem[], allItems: TimelineItem[], relationships: TimelineRelationship[], showFeatureParents: boolean,
+): TimelineItem[] {
+  if (!showFeatureParents) return items;
+  const placement = timelineReleaseMembership(allItems, relationships);
+  const visible = new Set(items.map((item) => item.id));
+  const supportingFeatures = new Set<string>();
+  for (const item of items) {
+    const feature = placement.features.get(item.id);
+    const releases = placement.work.get(item.id);
+    if (feature && releases?.length === 1 && visible.has(releases[0]!) && !visible.has(feature)) {
+      supportingFeatures.add(feature);
+    }
+  }
+  return [...items, ...allItems.filter((item) => !item.archived && supportingFeatures.has(item.id))];
+}
+
+export function timelineDisplayRows(
+  items: TimelineItem[], snapshot: TimelineSnapshot,
+  { summaryRows, featureSummaryRows, sort, releaseSort }: TimelineDocument['view'],
+): ContainedRow[] {
+  const { items: allItems, relationships } = snapshot;
+  const linkedIds = new Set(relationships.flatMap((edge) => [edge.sourceId, edge.targetId]));
+  const required = new Set(items.filter((item) => linkedIds.has(item.id) || item.primaryType !== 'task' || isComplete(item)).map((item) => item.id));
+  if (!summaryRows && !featureSummaryRows) {
+    return containedRows(items.filter((item) => hasTimelineDates(item) || required.has(item.id)), new Map(), sort, releaseSort);
+  }
+  const tree = releaseTimelineTree(items, allItems, relationships, summaryRows, featureSummaryRows);
+  for (const key of tree.aliases.keys()) required.add(key);
+  return timelineSummaryRows(tree.items, tree.parents, required, sort, releaseSort).map((row) => {
+    const source = tree.aliases.get(row.item.id);
+    return source ? { ...row, item: source, key: row.item.id } : row;
+  });
+}
+
+const ROLLUP_STATES = {
+  done: 'done',
+  started: 'in progress',
+  unstarted: 'open',
+  backlog: 'in backlog',
+  cancelled: 'cancelled',
+} as const;
+
+function rollupState(item: TimelineItem): keyof typeof ROLLUP_STATES {
+  const category = item.statusCategory;
+  if (category && Object.hasOwn(ROLLUP_STATES, category)) return category as keyof typeof ROLLUP_STATES;
+  const status = (item.status ?? item.workflow ?? '').trim().toLowerCase();
+  if (CANCELLED_WORKFLOWS.has(status)) return 'cancelled';
+  if (isComplete(item)) return 'done';
+  if (status === 'backlog') return 'backlog';
+  if (status === 'in-progress') return 'started';
+  return 'unstarted';
+}
+
+export function timelineRollupLabels(rows: ContainedRow[], unfilteredRows: ContainedRow[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  const unfilteredIndices = new Map(unfilteredRows.map((row, index) => [row.key ?? row.item.id, index]));
+  rows.forEach((row, index) => {
+    const key = row.key ?? row.item.id;
+    const unfilteredIndex = unfilteredIndices.get(key);
+    const shown = timelineDescendants(rows, index);
+    const all = unfilteredIndex === undefined ? new Map(shown) : timelineDescendants(unfilteredRows, unfilteredIndex);
+    for (const [id, item] of shown) all.set(id, item);
+    if (!all.size) return;
+    const counts = new Map<keyof typeof ROLLUP_STATES, number>();
+    for (const item of all.values()) {
+      const state = rollupState(item);
+      counts.set(state, (counts.get(state) ?? 0) + 1);
+    }
+    const states = (Object.keys(ROLLUP_STATES) as (keyof typeof ROLLUP_STATES)[]).flatMap((state) => {
+      const count = counts.get(state);
+      return count ? [`${count} ${ROLLUP_STATES[state]}`] : [];
+    });
+    const hidden = all.size - shown.size;
+    labels.set(key, `${all.size} ${all.size === 1 ? 'item' : 'items'} · ${states.join(', ')}${hidden ? ` · ${hidden} hidden by filters` : ''}`);
+  });
+  return labels;
+}
+
+export function openTimelinePredecessors(
+  id: string, relationships: TimelineRelationship[], items: ReadonlyMap<string, TimelineItem>,
+  descendants: ReadonlyMap<string, TimelineItem> = new Map(),
+): { item: TimelineItem; blocks: TimelineItem[] }[] {
+  const blockers = new Map<string, { item: TimelineItem; blocks: Map<string, TimelineItem> }>();
+  for (const edge of relationships) {
+    if (edge.relationshipType !== 'depends-on' || (edge.state !== 'active' && edge.state !== 'blocked')) continue;
+    if (edge.sourceId !== id && !descendants.has(edge.sourceId)) continue;
+    if (edge.targetId === id || descendants.has(edge.targetId)) continue;
+    const item = items.get(edge.targetId);
+    if (!item || item.archived || isComplete(item)) continue;
+    const entry = blockers.get(item.id) ?? { item, blocks: new Map<string, TimelineItem>() };
+    const child = descendants.get(edge.sourceId);
+    if (child) entry.blocks.set(child.id, child);
+    blockers.set(item.id, entry);
+  }
+  return [...blockers.values()].sort((a, b) => a.item.title.localeCompare(b.item.title) || a.item.id.localeCompare(b.item.id))
+    .map(({ item, blocks }) => ({ item, blocks: [...blocks.values()] }));
 }
 
 export function contextualDependencies(
