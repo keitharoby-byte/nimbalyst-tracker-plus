@@ -919,6 +919,46 @@ class QueryTraverseTests(unittest.TestCase):
         exception = next(finding for finding in all_findings if finding["code"] == "rollup-no-release-exception")
         self.assertEqual((exception["severity"], exception["message"]), ("info", "No release or feature by design: Timing is undecided."))
 
+    def test_timeline_review_status_mapping_uses_stored_status_and_type(self) -> None:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.execute("DELETE FROM tracker_items")
+            statuses = [
+                ("checking", "task", " Ready-For-Check "),
+                ("building", "task", "building"),
+                ("near-match", "task", "ready-for-check-extra"),
+                ("other-type", "bug", "ready-for-check"),
+                ("finished", "task", "verified"),
+                ("cancelled", "task", "cancelled"),
+            ]
+            for item_id, item_type, status in statuses:
+                self._insert(connection, item_id, None, item_type, {"status": status})
+            connection.execute("CREATE TABLE IF NOT EXISTS tracker_type_defs (workspace TEXT, type TEXT, model TEXT, deleted_at TEXT)")
+            for item_type in ("task", "bug"):
+                options = [{"value": "ready-for-check", "category": "started"},
+                           {"value": "building", "category": "started"},
+                           {"value": "verified", "category": "done"},
+                           {"value": "cancelled", "category": "cancelled"}]
+                connection.execute("INSERT INTO tracker_type_defs (workspace, type, model) VALUES (?, ?, ?)", (
+                    self.workspace, item_type, json.dumps({"fields": [{"name": "status", "options": options}]}),
+                ))
+            connection.commit()
+
+        params = {"workspacePath": self.workspace}
+        unchanged = self.reader.timeline_snapshot(params)["items"]
+        self.assertFalse(any(item.get("awaitingReview") for item in unchanged))
+
+        self._write_registry_override({"rollupPolicy": {"awaitingReviewStatuses": {
+            " TASK ": [" READY-FOR-CHECK ", "verified", "cancelled"], "bug": [" "],
+        }}})
+        snapshot = self.reader.timeline_snapshot(params)
+        items = {item["id"]: item for item in snapshot["items"]}
+        self.assertEqual({key for key, item in items.items() if item.get("awaitingReview")}, {"checking"})
+        self.assertEqual(items["checking"]["statusCategory"], "started")
+        self.assertEqual(items["building"]["statusCategory"], "started")
+        self.assertTrue(items["finished"]["isComplete"])
+        self.assertTrue(items["cancelled"]["isComplete"])
+        self.assertTrue(any("awaitingReviewStatuses" in finding["message"] for finding in snapshot["validation"]))
+
     def test_no_release_reason_only_waives_feature_for_tasks_without_a_release(self) -> None:
         with closing(sqlite3.connect(self.db_path)) as connection:
             connection.execute("DELETE FROM tracker_items")

@@ -901,8 +901,14 @@ node "<Tracker+ install folder>/dist/print/export-timeline.mjs" "planning/Roadma
 Use `--scale` from 25 to 100 percent of the fit-to-paper size.
 Use `--zoom day|week|month` to adjust the Timeline date axis,
 `--mode timeline|graph|report` to select a view, and repeat `--release ISSUE-KEY`
-to override the saved release selection. Running the command again replaces
-the PDF at the specified output path.
+to override the saved release selection. Timeline exports repeat the date
+header and wrap titles. Set `--label-width 220..600` to adjust the title column
+before fitting the page. Use `--page-per release` to begin each selected
+release on a new page with its target and counts. The page heading and release
+row report the same total across all printed sections. The total counts visible
+work items and excludes grouping rows. For longer releases, the tables continue on further pages with the date header repeated. Open work
+appears before the awaiting-review section. Running the command again
+replaces the PDF at the specified output path.
 
 ## `native_tracker_validate_rollups`
 
@@ -958,6 +964,12 @@ have no release. The feature-link and other checks still apply.
 Validation names ambiguous entries and invalid settings. Valid settings in the
 same policy and registry override still apply.
 
+Use `awaitingReviewStatuses` to give review work its own timeline count and
+per-release PDF section. Map tracker types to their stored status values.
+Matching is exact after trimming surrounding whitespace and ignoring case.
+Terminal statuses retain their existing category. Sync the timeline after
+updating the policy so export uses the same classification as the editor.
+
 ```json
 {
   "rollupPolicy": {
@@ -965,6 +977,7 @@ same policy and registry override still apply.
     "tbdReleaseTag": "release-tbd",
     "ownDateTag": "own-date",
     "noReleaseReasonField": "noReleaseReason",
+    "awaitingReviewStatuses": { "task": ["ready-for-check"], "bug": ["awaiting-verification"] },
     "directWorkMilestones": ["Launch readiness"]
   }
 }

@@ -61,9 +61,11 @@ const TREE_INDENT = 24;
 const GRAPH_GRID = { columnWidth: 250, nodeHeight: 76, rowGap: 69 };
 const RELATIONSHIP_TYPES = Object.keys(RELATIONSHIP_LABELS) as RelationshipType[];
 
-export function TrackerTimeline({ host, initialDocument, runRollupAudit }: EditorHostProps & {
+export function TrackerTimeline({ host, initialDocument, runRollupAudit, printRange, printReleaseTotal }: EditorHostProps & {
   initialDocument?: TimelineDocument;
   runRollupAudit?: RollupAuditRunner;
+  printRange?: { start: number; end: number };
+  printReleaseTotal?: { id: string; label: string };
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   const [showValidation, setShowValidation] = useState(false);
@@ -262,7 +264,11 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
       document.snapshot.relationships, document.view.summaryRows && document.view.featureSummaryRows) : scoped;
     return timelineDisplayRows(candidates, document.snapshot, document.view);
   }, [document.snapshot, document.view, isTimeline, releaseTimeline, scope]);
-  const rollupLabels = useMemo(() => timelineRollupLabels(rows, unfilteredRows), [rows, unfilteredRows]);
+  const rollupLabels = useMemo(() => {
+    const labels = timelineRollupLabels(rows, unfilteredRows);
+    if (printReleaseTotal) labels.set(printReleaseTotal.id, printReleaseTotal.label);
+    return labels;
+  }, [rows, unfilteredRows, printReleaseTotal]);
   const selectedBranch = visibleRows.find(({ row, collapsed }) => collapsed
     && (selectedRowKey ? (row.key ?? row.item.id) === selectedRowKey : row.item.id === selectedId));
   const selectedBranchKey = selectedBranch && (selectedBranch.row.key ?? selectedBranch.row.item.id);
@@ -468,7 +474,7 @@ export function TrackerTimeline({ host, initialDocument, runRollupAudit }: Edito
           {snapshot.items.length === 0 ? (
             <EmptyState shared={Boolean(sharedDoc)} />
           ) : document.view.mode === 'timeline' ? (
-            <TimelineView rows={rows} visibleRows={visibleRows} undated={unscheduled} allItems={snapshot.items} relationships={snapshot.relationships} dependencyLines={document.view.dependencyLines !== false} contextDependencies={contextDependencies} rollupLabels={rollupLabels} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} onToggleRollup={toggleRollup} onSelect={selectItem} onShowLinks={(id, key, entries) => { selectItem(id, key); setSelectedLinks({ id, entries }); }} selectedId={selectedId} selectedRowKey={selectedRowKey} />
+            <TimelineView printRange={printRange} rows={rows} visibleRows={visibleRows} undated={unscheduled} allItems={snapshot.items} relationships={snapshot.relationships} dependencyLines={document.view.dependencyLines !== false} contextDependencies={contextDependencies} rollupLabels={rollupLabels} savedLabelWidth={document.view.labelWidth ?? TIMELINE_LABEL_WIDTH.default} onLabelWidthChange={(labelWidth) => setViewOptions({ labelWidth })} criticalPathIds={criticalPath.itemIds} criticalEdgeIds={scopedPath?.edgeIds} highlightCriticalPath={highlightCriticalPath && criticalPath.itemIds.length > 0} summaryRows={document.view.summaryRows || document.view.featureSummaryRows} zoom={document.view.zoom} fitToWidth={document.view.fitToWidth} compactRows={document.view.compactRows} onToggleRollup={toggleRollup} onSelect={selectItem} onShowLinks={(id, key, entries) => { selectItem(id, key); setSelectedLinks({ id, entries }); }} selectedId={selectedId} selectedRowKey={selectedRowKey} />
           ) : document.view.mode === 'graph' ? (
             <GraphView items={filteredItems} relationships={snapshot.relationships} onSelect={(id) => { setShowValidation(false); selectItem(id); }} selectedId={selectedId} />
           ) : (
@@ -627,7 +633,8 @@ function EmptyState({ shared }: { shared: boolean }) {
   );
 }
 
-function TimelineView({ rows, visibleRows, undated, allItems, relationships, dependencyLines, contextDependencies, rollupLabels, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, onToggleRollup, selectedId, selectedRowKey, onSelect, onShowLinks }: {
+function TimelineView({ printRange, rows, visibleRows, undated, allItems, relationships, dependencyLines, contextDependencies, rollupLabels, savedLabelWidth, onLabelWidthChange, criticalPathIds, criticalEdgeIds, highlightCriticalPath, summaryRows, zoom, fitToWidth, compactRows, onToggleRollup, selectedId, selectedRowKey, onSelect, onShowLinks }: {
+  printRange?: { start: number; end: number };
   rows: ContainedRow[];
   visibleRows: ReturnType<typeof visibleContainedRows>;
   undated: TimelineItem[];
@@ -664,7 +671,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
   const excludedUndated = undated.length - unscheduled.length;
   const allItemsById = useMemo(() => new Map(allItems.map((item) => [item.id, item])), [allItems]);
   const criticalIds = useMemo(() => new Set(criticalPathIds), [criticalPathIds]);
-  const range = useMemo(() => deriveTimelineRowRange(rows), [rows]);
+  const range = useMemo(() => printRange ?? deriveTimelineRowRange(rows), [printRange, rows]);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return undefined;
@@ -725,7 +732,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
       ? criticalEdgeIds.has(edge.id)
       : edge.state === 'active' && edge.hardness === 'hard-serial' && criticalIds.has(edge.sourceId) && criticalIds.has(edge.targetId));
     const isSelected = selectedId === edge.sourceId || selectedId === edge.targetId;
-    return [{ edge, points, className: `nt-dependency state-${edge.state} ${edge.hardness === 'soft-coordination' ? 'soft' : ''} ${isCriticalEdge ? 'critical' : ''} ${isSelected ? 'selected' : ''}` }];
+    return [{ edge, points, from, to, className: `nt-dependency state-${edge.state} ${edge.hardness === 'soft-coordination' ? 'soft' : ''} ${isCriticalEdge ? 'critical' : ''} ${isSelected ? 'selected' : ''}` }];
   }) : [];
   const overlay = { left: labelWidth, top: TIMELINE_HEADER_HEIGHT, width: gridWidth, height: visibleRows.length * rowHeight };
 
@@ -740,7 +747,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
         <span><b />Bar color = schedule health; text = workflow / constraint</span>
         {compactRows && highlightCriticalPath && <span><i className="nt-critical-path-key" />Red outline = highlighted critical path</span>}
       </div>
-      <div className="nt-timeline-table" style={{ width: gridWidth + labelWidth, gridTemplateColumns: `${labelWidth}px ${gridWidth}px` }}>
+      <div className="nt-timeline-table" data-range-start={range.start} data-range-end={range.end} style={{ width: gridWidth + labelWidth, gridTemplateColumns: `${labelWidth}px ${gridWidth}px` }}>
         <div className="nt-timeline-header nt-sticky-label">
           Tracker item
           <div className="nt-label-resize" role="separator" tabIndex={0} aria-label="Tracker item column width" aria-orientation="vertical"
@@ -785,7 +792,7 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
             if (!row.childCount || !entry) return null;
             const { groupLeft, groupRight } = entry;
             const pad = 6 + (collapsed ? 0 : row.nestedLevels) * 4;
-            return <div key={row.key ?? row.item.id} className="nt-container" style={{
+            return <div key={row.key ?? row.item.id} className="nt-container" data-first-row={index} data-last-row={lastVisibleIndex} style={{
               left: groupLeft - pad,
               width: groupRight - groupLeft + pad * 2,
               top: index * rowHeight + 2,
@@ -863,8 +870,8 @@ function TimelineView({ rows, visibleRows, undated, allItems, relationships, dep
           );
         })}
         {dependencyLines && <svg className="nt-dependencies" style={overlay} width={overlay.width} height={overlay.height} aria-hidden="true">
-          {connectors.map(({ edge, points, className }) => (
-            <g key={edge.id} className={className}>
+          {connectors.map(({ edge, points, from, to, className }) => (
+            <g key={edge.id} className={className} data-first-row={Math.min(from, to)} data-last-row={Math.max(from, to)}>
               <path d={roundedPath(points)} />
               <path className="head" d={arrowHead(points)} />
             </g>
